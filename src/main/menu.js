@@ -1,7 +1,7 @@
 // src/main/menu.js
-// Application menu configuration for Teamux v2.0.0
+// Application menu configuration for Teamux v2.2.0
 
-const { app, Menu, shell, dialog } = require('electron');
+const { app, Menu, BrowserWindow, shell, dialog } = require('electron');
 
 function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
   const {
@@ -9,9 +9,18 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
     resetPosition,
     switchProfile,
     activeProfile = 'default',
+    alwaysOnTop = false,
+    isLocked,
     togglePrivacyLock,
     checkForUpdates
   } = windowActions;
+
+  const locked = () => (typeof isLocked === 'function' ? Boolean(isLocked()) : false);
+  const targetFocusedOrMain = () => {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (focused && !focused.isDestroyed()) return focused;
+    return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  };
 
   const template = [
     {
@@ -20,7 +29,9 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
         {
           label: 'Preferences / Settings',
           accelerator: 'CmdOrCtrl+,',
-          click: () => openSettings()
+          click: () => {
+            if (!locked()) openSettings();
+          }
         },
         {
           label: 'Switch Account Profile',
@@ -29,19 +40,19 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
               label: 'Work / Default Profile',
               type: 'radio',
               checked: activeProfile === 'default',
-              click: () => { if (typeof switchProfile === 'function') switchProfile('default'); }
+              click: () => { if (!locked() && typeof switchProfile === 'function') switchProfile('default'); }
             },
             {
               label: 'Work Account 2 (Isolated)',
               type: 'radio',
               checked: activeProfile === 'work2',
-              click: () => { if (typeof switchProfile === 'function') switchProfile('work2'); }
+              click: () => { if (!locked() && typeof switchProfile === 'function') switchProfile('work2'); }
             },
             {
               label: 'Personal Account (Isolated)',
               type: 'radio',
               checked: activeProfile === 'personal',
-              click: () => { if (typeof switchProfile === 'function') switchProfile('personal'); }
+              click: () => { if (!locked() && typeof switchProfile === 'function') switchProfile('personal'); }
             }
           ]
         },
@@ -78,8 +89,24 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
     {
       label: 'View',
       submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
+        {
+          label: 'Reload',
+          accelerator: 'CmdOrCtrl+R',
+          click: () => {
+            if (locked()) return;
+            const win = targetFocusedOrMain();
+            if (win) win.webContents.reload();
+          }
+        },
+        {
+          label: 'Force Reload',
+          accelerator: 'CmdOrCtrl+Shift+R',
+          click: () => {
+            if (locked()) return;
+            const win = targetFocusedOrMain();
+            if (win) win.webContents.reloadIgnoringCache();
+          }
+        },
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
@@ -87,7 +114,15 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
         { type: 'separator' },
         { role: 'togglefullscreen' },
         { type: 'separator' },
-        { role: 'toggleDevTools' }
+        {
+          label: 'Toggle Developer Tools',
+          accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
+          click: () => {
+            if (locked()) return;
+            const win = targetFocusedOrMain();
+            if (win) win.webContents.toggleDevTools();
+          }
+        }
       ]
     },
     {
@@ -119,7 +154,7 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
         {
           label: 'Toggle Always on Top',
           type: 'checkbox',
-          checked: false,
+          checked: Boolean(alwaysOnTop),
           click: (menuItem) => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.setAlwaysOnTop(menuItem.checked);
@@ -155,7 +190,8 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
         {
           label: 'About Teamux',
           click: () => {
-            dialog.showMessageBox(mainWindow, {
+            const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+            dialog.showMessageBox(parentWin, {
               type: 'info',
               title: 'About Teamux',
               message: `Teamux v${app.getVersion()} — Microsoft Teams for Linux & Windows`,

@@ -1,6 +1,6 @@
 // src/main/media-handler.js
 // Handles WebRTC media permissions, V4L2 cameras, and Wayland/X11 screen sharing
-// Hardened: Whitelists only trusted Microsoft/Teams origins and required permissions.
+// Hardened: Scopes media/display permissions strictly to Microsoft Teams calling origins.
 
 const { BrowserWindow, desktopCapturer, ipcMain } = require('electron');
 const path = require('path');
@@ -10,8 +10,9 @@ let activePickerCallback = null;
 let pickerIpcRegistered = false;
 
 const TRUSTED_HOST_REGEX = /(^|\.)(teams\.cloud\.microsoft|teams\.microsoft\.com|cloud\.microsoft|teams\.live\.com|microsoft\.com|microsoftonline\.com|live\.com|office\.com|office365\.com|sharepoint\.com|skype\.com|msftauth\.net)$/i;
+const MEDIA_TRUSTED_HOST_REGEX = /(^|\.)(teams\.cloud\.microsoft|teams\.microsoft\.com|teams\.live\.com)$/i;
 
-const ALLOWED_PERMISSIONS = new Set([
+const ALLOWED_MEDIA_PERMISSIONS = new Set([
   'media',
   'mediaKeySystem',
   'notifications',
@@ -22,6 +23,11 @@ const ALLOWED_PERMISSIONS = new Set([
   'speaker-selection',
   'pointerLock',
   'idle-detection'
+]);
+
+const BASIC_SAFE_PERMISSIONS = new Set([
+  'fullscreen',
+  'clipboard-sanitized-write'
 ]);
 
 function isTrustedOrigin(rawUrl) {
@@ -35,11 +41,32 @@ function isTrustedOrigin(rawUrl) {
   }
 }
 
+function isMediaPermissionOrigin(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    return MEDIA_TRUSTED_HOST_REGEX.test(parsed.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
+function checkPermissionAllowed(permission, originUrl) {
+  if (ALLOWED_MEDIA_PERMISSIONS.has(permission) && isMediaPermissionOrigin(originUrl)) {
+    return true;
+  }
+  if (BASIC_SAFE_PERMISSIONS.has(permission) && isTrustedOrigin(originUrl)) {
+    return true;
+  }
+  return false;
+}
+
 function setupMediaHandlers(targetSession, getMainWindow) {
-  // 1. Scoped permission handler: only trusted Microsoft origins & required permissions
+  // 1. Scoped permission handler: camera/mic/display/clipboard restricted strictly to Teams origins
   targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const originUrl = (details && details.requestingUrl) || (webContents && webContents.getURL()) || '';
-    const allowed = ALLOWED_PERMISSIONS.has(permission) && isTrustedOrigin(originUrl);
+    const allowed = checkPermissionAllowed(permission, originUrl);
     if (!allowed) {
       console.warn(`[Teamux Security] Denied permission "${permission}" for origin: ${originUrl}`);
     }
@@ -48,31 +75,19 @@ function setupMediaHandlers(targetSession, getMainWindow) {
 
   targetSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
     const originUrl = requestingOrigin || (webContents && webContents.getURL()) || '';
-    return ALLOWED_PERMISSIONS.has(permission) && isTrustedOrigin(originUrl);
+    return checkPermissionAllowed(permission, originUrl);
   });
 
   if (targetSession.setDevicePermissionHandler) {
     targetSession.setDevicePermissionHandler((details) => {
       const originUrl = (details && details.origin) || '';
-      return isTrustedOrigin(originUrl);
+      return isMediaPermissionOrigin(originUrl);
     });
   }
 
-  // 2. Handle Screen & Window Sharing (getDisplayMedia)
-  targetSession.setDisplayMediaRequestHandler(async (request, callback) => {
-    const isWayland = Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland');
-
+  // 2. Unified Screen & Window Sharing Picker (works consistently on both X11 and Wayland)
+  targetSession.setDisplayMediaRequestHandler(async (_request, callback) => {
     try {
-      if (isWayland) {
-        const sources = await desktopCapturer.getSources({ types: ['screen'] });
-        if (sources && sources.length > 0) {
-          callback({ video: sources[0], audio: 'loopback' });
-        } else {
-          callback();
-        }
-        return;
-      }
-
       const mainWindow = getMainWindow();
       if (activePickerCallback) {
         activePickerCallback();
@@ -93,6 +108,14 @@ function setupMediaHandlers(targetSession, getMainWindow) {
         return;
       }
 
+      // On Wayland portals returning a single pre-selected screen stream without window enumeration,
+      // deliver it directly; otherwise open the picker so users can choose screen vs window.
+      const isWayland = Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland');
+      if (isWayland && sources.length === 1 && sources[0].id.startsWith('screen:')) {
+        callback({ video: sources[0], audio: 'loopback' });
+        return;
+      }
+
       activePickerCallback = callback;
       openPickerModal(sources, mainWindow);
     } catch (err) {
@@ -105,8 +128,11 @@ function setupMediaHandlers(targetSession, getMainWindow) {
   if (!pickerIpcRegistered) {
     pickerIpcRegistered = true;
 
-    ipcMain.on('screen-picker-select', async (_event, sourceId) => {
-      if (!activePickerCallback) return;
+    ipcMain.on('screen-picker-select', async (event, sourceId) => {
+      if (!activePickerWindow || BrowserWindow.fromWebContents(event.sender) !== activePickerWindow) {
+        return;
+      }
+      if (!activePickerCallback || typeof sourceId !== 'string') return;
       try {
         const sources = await desktopCapturer.getSources({
           types: ['screen', 'window'],
@@ -129,7 +155,10 @@ function setupMediaHandlers(targetSession, getMainWindow) {
       }
     });
 
-    ipcMain.on('screen-picker-cancel', () => {
+    ipcMain.on('screen-picker-cancel', (event) => {
+      if (!activePickerWindow || BrowserWindow.fromWebContents(event.sender) !== activePickerWindow) {
+        return;
+      }
       if (activePickerCallback) {
         activePickerCallback();
         activePickerCallback = null;
@@ -184,4 +213,4 @@ function openPickerModal(sources, parentWindow) {
   });
 }
 
-module.exports = { setupMediaHandlers, isTrustedOrigin };
+module.exports = { setupMediaHandlers, isTrustedOrigin, isMediaPermissionOrigin };

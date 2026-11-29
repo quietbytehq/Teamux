@@ -4,45 +4,62 @@
 
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
-contextBridge.exposeInMainWorld('teamuxBridge', {
-  sendUnreadCount: (count) => {
-    if (Number.isInteger(count) && count >= 0) {
-      ipcRenderer.send('unread-badge-update', count);
-    }
-  },
-  bringAllToFront: () => ipcRenderer.send('bring-all-to-front'),
-  openPopoutView: (target) => {
-    if (target && typeof target === 'object') {
-      const clean = (val) => (typeof val === 'string' ? val.trim().slice(0, 80) : '');
-      ipcRenderer.send('open-popout-view', {
-        label: clean(target.label),
-        dataTid: clean(target.dataTid),
-        ariaLabel: clean(target.ariaLabel)
-      });
-    } else {
-      ipcRenderer.send('open-popout-view');
-    }
-  },
-  getWindowRole: () => ipcRenderer.invoke('get-window-role'),
-  markPopoutTargetApplied: () => ipcRenderer.send('popout-target-applied'),
-  requestShowStudio: () => ipcRenderer.send('show-studio-request'),
-  setCallActive: (isActive) => ipcRenderer.send('call-state-changed', Boolean(isActive)),
-  onCallStateSync: (cb) => {
-    if (typeof cb === 'function') ipcRenderer.on('call-state-sync', (_ev, active) => cb(Boolean(active)));
-  },
-  onPopoutNavigateTarget: (cb) => {
-    if (typeof cb === 'function') ipcRenderer.on('popout-navigate-target', (_ev, target) => cb(target));
-  },
-  onShowStudio: (cb) => {
-    if (typeof cb === 'function') ipcRenderer.on('show-studio', () => cb());
-  },
-  onTogglePrivacyLock: (cb) => {
-    if (typeof cb === 'function') ipcRenderer.on('toggle-privacy-lock', () => cb());
-  },
-  onConfigUpdated: (cb) => {
-    if (typeof cb === 'function') ipcRenderer.on('config-updated', (_ev, cfg) => cb(cfg));
+const IS_TEAMS_ALLOWED_HOST = (() => {
+  try {
+    const loc = window.location;
+    if (loc.href === 'about:blank') return true;
+    return loc.protocol === 'https:' && /(^|\.)(teams\.cloud\.microsoft|teams\.microsoft\.com|teams\.live\.com)$/i.test(loc.hostname);
+  } catch (_) {
+    return false;
   }
-});
+})();
+
+if (IS_TEAMS_ALLOWED_HOST) {
+  contextBridge.exposeInMainWorld('teamuxBridge', {
+    sendUnreadCount: (count) => {
+      if (Number.isInteger(count) && count >= 0) {
+        ipcRenderer.send('unread-badge-update', count);
+      }
+    },
+    bringAllToFront: () => ipcRenderer.send('bring-all-to-front'),
+    openPopoutView: (target) => {
+      if (target && typeof target === 'object') {
+        const clean = (val) => (typeof val === 'string' ? val.trim().slice(0, 80) : '');
+        ipcRenderer.send('open-popout-view', {
+          label: clean(target.label),
+          dataTid: clean(target.dataTid),
+          ariaLabel: clean(target.ariaLabel)
+        });
+      } else {
+        ipcRenderer.send('open-popout-view');
+      }
+    },
+    getWindowRole: () => ipcRenderer.invoke('get-window-role'),
+    markPopoutTargetApplied: () => ipcRenderer.send('popout-target-applied'),
+    requestShowStudio: () => ipcRenderer.send('show-studio-request'),
+    setCallActive: (isActive) => ipcRenderer.send('call-state-changed', Boolean(isActive)),
+    verifyPrivacyPin: (pin) => ipcRenderer.invoke('verify-privacy-pin', String(pin || '')),
+    saveStudioSettings: (partial) => ipcRenderer.invoke('save-studio-settings', partial),
+    onCallStateSync: (cb) => {
+      if (typeof cb === 'function') ipcRenderer.on('call-state-sync', (_ev, active) => cb(Boolean(active)));
+    },
+    onPopoutNavigateTarget: (cb) => {
+      if (typeof cb === 'function') ipcRenderer.on('popout-navigate-target', (_ev, target) => cb(target));
+    },
+    onShowStudio: (cb) => {
+      if (typeof cb === 'function') ipcRenderer.on('show-studio', () => cb());
+    },
+    onPrivacyLockState: (cb) => {
+      if (typeof cb === 'function') ipcRenderer.on('privacy-lock-state', (_ev, state) => cb(state));
+    },
+    onStudioConfigUpdated: (cb) => {
+      if (typeof cb === 'function') ipcRenderer.on('studio-config-updated', (_ev, studio) => cb(studio));
+    },
+    onConfigUpdated: (cb) => {
+      if (typeof cb === 'function') ipcRenderer.on('config-updated', (_ev, cfg) => cb(cfg));
+    }
+  });
+}
 
 // Page-world hook function executed directly in the main world (bypasses CSP via webFrame)
 function initTeamuxPageHook() {
@@ -57,7 +74,8 @@ function initTeamuxPageHook() {
     lowHardwareMode: false,
     adaptiveNetworkGuardian: true,
     bandwidthMode: 'auto',
-    privacyPin: '',
+    hasPrivacyPin: false,
+    isPrivacyLocked: false,
     loudRingAlert: false
   };
 
@@ -69,54 +87,91 @@ function initTeamuxPageHook() {
       return fallback;
     }
   };
-  const safeLsSet = (key, value) => {
-    try {
-      localStorage.setItem(key, String(value));
-    } catch (_) {}
-  };
 
   // -------------------------------------------------------------
   // 1. Studio Camera, Audio & Away Slate State
   // -------------------------------------------------------------
   const studioState = {
-    beautyEnabled: safeLsGet('teamux_beauty_enabled') !== 'false',
-    beautyLevel: parseInt(safeLsGet('teamux_beauty_level', '65'), 10),
-    studioLightEnabled: safeLsGet('teamux_light_enabled') !== 'false',
-    vignetteEnabled: safeLsGet('teamux_vignette_enabled') === 'true',
-    mirrorCamera: safeLsGet('teamux_mirror_camera') === 'true',
+    beautyEnabled: true,
+    beautyLevel: 65,
+    studioLightEnabled: true,
+    vignetteEnabled: false,
+    mirrorCamera: false,
     awaySlateActive: false,
 
-    grayscaleEnabled: safeLsGet('teamux_grayscale_enabled') === 'true',
-    contrast: parseInt(safeLsGet('teamux_contrast', '100'), 10),
-    saturation: parseInt(safeLsGet('teamux_saturation', '100'), 10),
-    shadows: parseInt(safeLsGet('teamux_shadows', '0'), 10),
-    ambience: parseInt(safeLsGet('teamux_ambience', '0'), 10),
+    grayscaleEnabled: false,
+    contrast: 100,
+    saturation: 100,
+    shadows: 0,
+    ambience: 0,
 
-    noiseGateEnabled: safeLsGet('teamux_noise_gate') === 'true',
-    pushToTalkEnabled: safeLsGet('teamux_ptt') === 'true',
+    noiseGateEnabled: false,
+    pushToTalkEnabled: false,
     pttActive: false,
 
-    activeTab: safeLsGet('teamux_active_tab', 'retouch'),
+    activeTab: 'retouch',
     isComparing: false,
     activeVideoStream: null
   };
 
+  let cachedFilterKey = '';
+  let cachedFilterStr = 'none';
+  function getCachedFilterString() {
+    const key = `${studioState.studioLightEnabled}|${studioState.grayscaleEnabled}|${studioState.contrast}|${studioState.saturation}|${studioState.shadows}|${studioState.ambience}`;
+    if (key === cachedFilterKey) return cachedFilterStr;
+    cachedFilterKey = key;
+
+    let cVal = studioState.contrast;
+    let sVal = studioState.saturation;
+    let bVal = 100;
+    if (studioState.studioLightEnabled) { bVal += 6; cVal = Math.round(cVal * 1.03); sVal = Math.round(sVal * 1.04); }
+    if (studioState.shadows !== 0) { bVal += Math.round(studioState.shadows * 0.30); cVal = Math.round(cVal * (1 - studioState.shadows * 0.0018)); }
+    if (studioState.ambience > 0) { bVal += Math.round(studioState.ambience * 0.07); }
+
+    const parts = [];
+    if (bVal !== 100) parts.push(`brightness(${bVal}%)`);
+    if (cVal !== 100) parts.push(`contrast(${cVal}%)`);
+    if (studioState.grayscaleEnabled) {
+      parts.push('grayscale(100%)');
+    } else {
+      if (sVal !== 100) parts.push(`saturate(${sVal}%)`);
+      if (studioState.ambience > 0) {
+        const sepiaPct = Math.round((studioState.ambience / 100) * 16);
+        if (sepiaPct > 0) parts.push(`sepia(${sepiaPct}%)`);
+      }
+    }
+    cachedFilterStr = parts.length > 0 ? parts.join(' ') : 'none';
+    return cachedFilterStr;
+  }
+
+  let studioSaveTimer = null;
+  function persistAllStudioSettings(extra = {}) {
+    clearTimeout(studioSaveTimer);
+    studioSaveTimer = setTimeout(() => {
+      window.teamuxBridge?.saveStudioSettings(Object.assign({
+        theme: currentTheme,
+        beautyEnabled: studioState.beautyEnabled,
+        beautyLevel: studioState.beautyLevel,
+        studioLightEnabled: studioState.studioLightEnabled,
+        vignetteEnabled: studioState.vignetteEnabled,
+        mirrorCamera: studioState.mirrorCamera,
+        grayscaleEnabled: studioState.grayscaleEnabled,
+        contrast: studioState.contrast,
+        saturation: studioState.saturation,
+        shadows: studioState.shadows,
+        ambience: studioState.ambience,
+        noiseGateEnabled: studioState.noiseGateEnabled,
+        pushToTalkEnabled: studioState.pushToTalkEnabled,
+        activeTab: studioState.activeTab,
+        guardianEnabled: networkState.guardianEnabled,
+        bandwidthMode: networkState.bandwidthMode,
+        meteredMode: networkState.meteredMode
+      }, extra)).catch(() => {});
+    }, 180);
+  }
+
   function saveStudioSettings() {
-    try {
-      localStorage.setItem('teamux_beauty_enabled', studioState.beautyEnabled ? 'true' : 'false');
-      localStorage.setItem('teamux_beauty_level', String(studioState.beautyLevel));
-      localStorage.setItem('teamux_light_enabled', studioState.studioLightEnabled ? 'true' : 'false');
-      localStorage.setItem('teamux_vignette_enabled', studioState.vignetteEnabled ? 'true' : 'false');
-      localStorage.setItem('teamux_mirror_camera', studioState.mirrorCamera ? 'true' : 'false');
-      localStorage.setItem('teamux_grayscale_enabled', studioState.grayscaleEnabled ? 'true' : 'false');
-      localStorage.setItem('teamux_contrast', String(studioState.contrast));
-      localStorage.setItem('teamux_saturation', String(studioState.saturation));
-      localStorage.setItem('teamux_shadows', String(studioState.shadows));
-      localStorage.setItem('teamux_ambience', String(studioState.ambience));
-      localStorage.setItem('teamux_noise_gate', studioState.noiseGateEnabled ? 'true' : 'false');
-      localStorage.setItem('teamux_ptt', studioState.pushToTalkEnabled ? 'true' : 'false');
-      localStorage.setItem('teamux_active_tab', studioState.activeTab);
-    } catch (_) {}
+    persistAllStudioSettings();
   }
 
   function hasAnyStudioVisualEffect() {
@@ -135,7 +190,7 @@ function initTeamuxPageHook() {
   }
 
   // -------------------------------------------------------------
-  // 1b. App Themes Engine (7 Built-in Themes)
+  // 1b. App Themes Engine (5 Built-in Themes)
   // -------------------------------------------------------------
   const THEMES = {
     default: {
@@ -190,34 +245,10 @@ function initTeamuxPageHook() {
         fg1: '#c0caf5', fg2: '#a9b1d6', fg3: '#787c99', fg4: '#565f89',
         stroke1: '#292e42', stroke2: '#3b4261', strokeSubtle: '#1f2335', shadow: 'rgba(22,22,30,0.85)'
       }
-    },
-    dracula: {
-      id: 'dracula', name: 'Dracula', emoji: '🧛',
-      description: 'Vampire dark slate & vibrant neon pink',
-      swatches: ['#282a36', '#44475a', '#ff79c6'],
-      vars: {
-        bg1: '#282a36', bg2: '#1e1f29', bg3: '#44475a', bg4: '#6272a4',
-        subtle: 'rgba(248,248,242,0.05)', subtleHover: 'rgba(248,248,242,0.09)', subtlePressed: 'rgba(248,248,242,0.14)',
-        brand: '#ff79c6', brandHover: '#bd93f9', brandPressed: '#8be9fd', brandFg: '#ff79c6',
-        fg1: '#f8f8f2', fg2: '#d6d6d4', fg3: '#6272a4', fg4: '#44475a',
-        stroke1: '#44475a', stroke2: '#6272a4', strokeSubtle: '#282a36', shadow: 'rgba(30,31,41,0.85)'
-      }
-    },
-    rose: {
-      id: 'rose', name: 'Rosé Pine', emoji: '🌸',
-      description: 'Cozy warm dusk & delicate rose gold',
-      swatches: ['#191724', '#26233a', '#ebbcba'],
-      vars: {
-        bg1: '#191724', bg2: '#14121e', bg3: '#26233a', bg4: '#403d52',
-        subtle: 'rgba(224,222,244,0.05)', subtleHover: 'rgba(224,222,244,0.09)', subtlePressed: 'rgba(224,222,244,0.14)',
-        brand: '#ebbcba', brandHover: '#f6c177', brandPressed: '#31748f', brandFg: '#ebbcba',
-        fg1: '#e0def4', fg2: '#908caa', fg3: '#6e6a86', fg4: '#524f67',
-        stroke1: '#26233a', stroke2: '#403d52', strokeSubtle: '#1f1d2e', shadow: 'rgba(20,18,30,0.85)'
-      }
     }
   };
 
-  let currentTheme = safeLsGet('teamux_theme', 'default');
+  let currentTheme = 'default';
 
   function generateThemeCSS(themeKey) {
     const theme = THEMES[themeKey];
@@ -262,10 +293,10 @@ function initTeamuxPageHook() {
     `;
   }
 
-  function applyTheme(themeKey) {
+  function applyTheme(themeKey, skipSave = false) {
     if (!THEMES[themeKey]) themeKey = 'default';
     currentTheme = themeKey;
-    try { localStorage.setItem('teamux_theme', themeKey); } catch (_) {}
+    if (!skipSave) persistAllStudioSettings();
     let styleTag = document.getElementById('teamux-theme-styles');
     if (!styleTag) {
       styleTag = document.createElement('style');
@@ -330,24 +361,22 @@ function initTeamuxPageHook() {
 
   function hasActiveCallDOM() {
     if (!isTopFrame || typeof document === 'undefined' || !document.body) return false;
-    const checkDoc = (doc) => {
+    // Fast C++ query first to avoid expensive querySelectorAll('*') scans
+    const fastCheck = (doc) => {
       if (!doc) return false;
-      const roots = collectAllRoots(doc);
-      for (const root of roots) {
-        try {
-          const matches = root.querySelectorAll(ACTIVE_CALL_DOM_SELECTOR);
-          for (const el of matches) {
-            if (el.getClientRects && el.getClientRects().length > 0) return true;
-          }
-        } catch (_) {}
-      }
+      try {
+        const direct = doc.querySelectorAll(ACTIVE_CALL_DOM_SELECTOR);
+        for (const el of direct) {
+          if (el.getClientRects && el.getClientRects().length > 0) return true;
+        }
+      } catch (_) {}
       return false;
     };
-    if (checkDoc(document)) return true;
+    if (fastCheck(document)) return true;
     const frames = document.querySelectorAll('iframe');
     for (const fr of frames) {
       try {
-        if (checkDoc(fr.contentDocument)) return true;
+        if (fastCheck(fr.contentDocument)) return true;
       } catch (_) {}
     }
     return false;
@@ -378,42 +407,43 @@ function initTeamuxPageHook() {
     }
   }
 
+  let hadAnyUnmirroredNodes = false;
+
   function syncSelfViewMirrorState() {
     if (typeof document === 'undefined' || !document.body) return;
     const shouldUnmirror = Boolean(studioState.awaySlateActive || networkState.currentTier === 'audio-only');
+    if (!shouldUnmirror && !hadAnyUnmirroredNodes) return;
 
     const processDoc = (doc) => {
       if (!doc) return;
-      const roots = collectAllRoots(doc);
-      for (const root of roots) {
-        if (!shouldUnmirror) {
-          let unmirrored = [];
-          try { unmirrored = root.querySelectorAll('[data-teamux-unmirrored="1"]'); } catch (_) {}
-          for (const el of unmirrored) {
-            const prev = el.getAttribute('data-teamux-prev-transform') || '';
-            if (prev) el.style.transform = prev;
-            else el.style.removeProperty('transform');
-            el.removeAttribute('data-teamux-unmirrored');
-            el.removeAttribute('data-teamux-prev-transform');
-          }
-          continue;
+      if (!shouldUnmirror) {
+        let unmirrored = [];
+        try { unmirrored = doc.querySelectorAll('[data-teamux-unmirrored="1"]'); } catch (_) {}
+        for (const el of unmirrored) {
+          const prev = el.getAttribute('data-teamux-prev-transform') || '';
+          if (prev) el.style.transform = prev;
+          else el.style.removeProperty('transform');
+          el.removeAttribute('data-teamux-unmirrored');
+          el.removeAttribute('data-teamux-prev-transform');
         }
+        return;
+      }
 
-        let videos = [];
-        try { videos = root.querySelectorAll('video'); } catch (_) {}
-        for (const v of videos) {
-          let cur = v;
-          for (let depth = 0; depth < 4 && cur && cur.nodeType === 1; depth++) {
-            if (cur.getAttribute('data-teamux-unmirrored') === '1') break;
-            if (hasHorizontallyFlippedTransform(cur)) {
-              const prevInline = cur.style.getPropertyValue('transform') || '';
-              if (prevInline) cur.setAttribute('data-teamux-prev-transform', prevInline);
-              cur.setAttribute('data-teamux-unmirrored', '1');
-              cur.style.setProperty('transform', 'scaleX(1)', 'important');
-              break;
-            }
-            cur = cur.parentElement;
+      let videos = [];
+      try { videos = doc.querySelectorAll('video'); } catch (_) {}
+      for (const v of videos) {
+        let cur = v;
+        for (let depth = 0; depth < 4 && cur && cur.nodeType === 1; depth++) {
+          if (cur.getAttribute('data-teamux-unmirrored') === '1') break;
+          if (hasHorizontallyFlippedTransform(cur)) {
+            const prevInline = cur.style.getPropertyValue('transform') || '';
+            if (prevInline) cur.setAttribute('data-teamux-prev-transform', prevInline);
+            cur.setAttribute('data-teamux-unmirrored', '1');
+            cur.style.setProperty('transform', 'scaleX(1)', 'important');
+            hadAnyUnmirroredNodes = true;
+            break;
           }
+          cur = cur.parentElement;
         }
       }
     };
@@ -423,24 +453,23 @@ function initTeamuxPageHook() {
     for (const fr of frames) {
       try { processDoc(fr.contentDocument); } catch (_) {}
     }
+    if (!shouldUnmirror) hadAnyUnmirroredNodes = false;
   }
 
   function hasReturnToCallPip() {
     if (!isTopFrame || typeof document === 'undefined') return false;
     const pipSel = '[data-tid="return-to-call-button"], [data-tid="calling-header-return-button"], [data-tid*="calling-pip" i], [data-tid*="calling-mini" i], [aria-label*="Return to call" i], [aria-label*="Back to call" i], [aria-label*="Return to meeting" i]';
-    const checkDoc = (doc) => {
+    const checkDocFast = (doc) => {
       if (!doc) return false;
-      for (const root of collectAllRoots(doc)) {
-        try {
-          const el = root.querySelector(pipSel);
-          if (el && el.getClientRects && el.getClientRects().length > 0) return true;
-        } catch (_) {}
-      }
+      try {
+        const el = doc.querySelector(pipSel);
+        if (el && el.getClientRects && el.getClientRects().length > 0) return true;
+      } catch (_) {}
       return false;
     };
-    if (checkDoc(document)) return true;
+    if (checkDocFast(document)) return true;
     for (const fr of document.querySelectorAll('iframe')) {
-      try { if (checkDoc(fr.contentDocument)) return true; } catch (_) {}
+      try { if (checkDocFast(fr.contentDocument)) return true; } catch (_) {}
     }
     return false;
   }
@@ -462,15 +491,191 @@ function initTeamuxPageHook() {
     return stream;
   }
 
+  const activeAudioCtrls = new Set();
+  const activeCameraContexts = new Set();
+  let lowHwRawVideoTrack = null;
+  let lowHwSlateCtrl = null;
+
+  function renderSlateCardToCanvas(targetCanvas, targetCtx) {
+    const w = targetCanvas.width;
+    const h = targetCanvas.height;
+    targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+    targetCtx.filter = 'none';
+    targetCtx.globalAlpha = 1.0;
+    targetCtx.globalCompositeOperation = 'source-over';
+
+    const bgGrad = targetCtx.createLinearGradient(0, 0, w, h);
+    bgGrad.addColorStop(0, '#090d1f');
+    bgGrad.addColorStop(0.5, '#1e1b4b');
+    bgGrad.addColorStop(1, '#311042');
+    targetCtx.fillStyle = bgGrad;
+    targetCtx.fillRect(0, 0, w, h);
+
+    const orb1 = targetCtx.createRadialGradient(w * 0.2, h * 0.25, 10, w * 0.2, h * 0.25, w * 0.35);
+    orb1.addColorStop(0, 'rgba(56, 189, 248, 0.26)');
+    orb1.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    targetCtx.fillStyle = orb1;
+    targetCtx.fillRect(0, 0, w, h);
+
+    const orb2 = targetCtx.createRadialGradient(w * 0.82, h * 0.78, 10, w * 0.82, h * 0.78, w * 0.38);
+    orb2.addColorStop(0, 'rgba(236, 72, 153, 0.26)');
+    orb2.addColorStop(1, 'rgba(236, 72, 153, 0)');
+    targetCtx.fillStyle = orb2;
+    targetCtx.fillRect(0, 0, w, h);
+
+    const cardW = Math.min(w * 0.82, 540);
+    const cardH = Math.min(h * 0.68, 250);
+    const cardX = (w - cardW) / 2;
+    const cardY = (h - cardH) / 2;
+    const radius = 20;
+
+    targetCtx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    targetCtx.beginPath();
+    if (typeof targetCtx.roundRect === 'function') targetCtx.roundRect(cardX, cardY, cardW, cardH, radius);
+    else targetCtx.rect(cardX, cardY, cardW, cardH);
+    targetCtx.fill();
+
+    const borderGrad = targetCtx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+    borderGrad.addColorStop(0, '#38bdf8');
+    borderGrad.addColorStop(0.35, '#a855f7');
+    borderGrad.addColorStop(0.7, '#ec4899');
+    borderGrad.addColorStop(1, '#fbbf24');
+    targetCtx.lineWidth = 3;
+    targetCtx.strokeStyle = borderGrad;
+    targetCtx.stroke();
+
+    targetCtx.textAlign = 'center';
+    targetCtx.textBaseline = 'middle';
+    targetCtx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
+    targetCtx.fillStyle = '#fbbf24';
+    targetCtx.fillText('☕  STEPPED AWAY FOR A MOMENT', w / 2, cardY + cardH * 0.22);
+
+    const titleSize = Math.max(28, Math.min(46, Math.round(w * 0.06)));
+    targetCtx.font = `800 ${titleSize}px "Segoe UI", system-ui, sans-serif`;
+    const textGrad = targetCtx.createLinearGradient(w * 0.25, 0, w * 0.75, 0);
+    textGrad.addColorStop(0, '#38bdf8');
+    textGrad.addColorStop(0.35, '#c084fc');
+    textGrad.addColorStop(0.7, '#f472b6');
+    textGrad.addColorStop(1, '#fbbf24');
+    targetCtx.fillStyle = textGrad;
+    targetCtx.fillText('Be Right Back!', w / 2, cardY + cardH * 0.46);
+
+    targetCtx.font = '500 15px "Segoe UI", system-ui, sans-serif';
+    targetCtx.fillStyle = '#e2e8f0';
+    targetCtx.fillText("I'll be back in the meeting shortly — thank you!", w / 2, cardY + cardH * 0.67);
+  }
+
+  function renderAudioFirstStaticToCanvas(targetCanvas, targetCtx) {
+    const w = targetCanvas.width;
+    const h = targetCanvas.height;
+    targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+    targetCtx.filter = 'none';
+    targetCtx.globalAlpha = 1.0;
+    targetCtx.globalCompositeOperation = 'source-over';
+    targetCtx.fillStyle = '#0f172a';
+    targetCtx.fillRect(0, 0, w, h);
+
+    targetCtx.fillStyle = '#ef4444';
+    targetCtx.font = 'bold 22px "Segoe UI", system-ui, sans-serif';
+    targetCtx.textAlign = 'center';
+    targetCtx.textBaseline = 'middle';
+    targetCtx.fillText('Audio-First Mode Active', w / 2 + 8, h / 2 - 20);
+
+    targetCtx.fillStyle = '#94a3b8';
+    targetCtx.font = '14px "Segoe UI", system-ui, sans-serif';
+    targetCtx.fillText('Video upload paused to protect voice audio quality.', w / 2, h / 2 + 14);
+    targetCtx.fillText('Resuming automatically when network clears.', w / 2, h / 2 + 36);
+  }
+
+  function cleanupLowHwSlate() {
+    if (!lowHwSlateCtrl) return;
+    clearTimeout(lowHwSlateCtrl.timer);
+    try { lowHwSlateCtrl.track.stop(); } catch (_) {}
+    lowHwSlateCtrl = null;
+  }
+
+  function syncLowHwSlateSwap() {
+    if (!lowHwRawVideoTrack || lowHwRawVideoTrack.readyState === 'ended') return;
+    const needSlate = Boolean(studioState.awaySlateActive || networkState.currentTier === 'audio-only');
+    if (needSlate) {
+      if (!lowHwSlateCtrl) {
+        const sCanvas = document.createElement('canvas');
+        sCanvas.width = 640;
+        sCanvas.height = 360;
+        const sCtx = sCanvas.getContext('2d', { alpha: false });
+        const bgCache = document.createElement('canvas');
+        bgCache.width = 640;
+        bgCache.height = 360;
+        const bgCtx = bgCache.getContext('2d', { alpha: false });
+        let lastMode = '';
+
+        const drawTick = () => {
+          if (!lowHwSlateCtrl) return;
+          const mode = networkState.currentTier === 'audio-only' ? 'audio' : 'brb';
+          if (mode !== lastMode) {
+            lastMode = mode;
+            if (mode === 'audio') renderAudioFirstStaticToCanvas(bgCache, bgCtx);
+            else renderSlateCardToCanvas(bgCache, bgCtx);
+          }
+          sCtx.drawImage(bgCache, 0, 0);
+          const t = performance.now() / 1000;
+          if (mode === 'audio') {
+            const pulse = 0.55 + 0.45 * Math.sin(t * 2.5);
+            sCtx.fillStyle = `rgba(239, 68, 68, ${pulse.toFixed(2)})`;
+            sCtx.beginPath();
+            sCtx.arc(320 - 142, 180 - 21, 6, 0, Math.PI * 2);
+            sCtx.fill();
+          } else {
+            const cardH = Math.min(360 * 0.68, 250);
+            const cardY = (360 - cardH) / 2;
+            const activeDot = Math.floor(t * 2.5) % 3;
+            const pulse = 0.55 + 0.45 * Math.sin(t * 4.0);
+            const dotColors = ['#38bdf8', '#c084fc', '#f472b6'];
+            for (let i = 0; i < 3; i++) {
+              sCtx.beginPath();
+              sCtx.arc(320 - 18 + i * 18, cardY + cardH * 0.84, i === activeDot ? 4.5 + pulse * 1.5 : 3.5, 0, Math.PI * 2);
+              sCtx.fillStyle = i === activeDot ? dotColors[i] : 'rgba(148, 163, 184, 0.45)';
+              sCtx.fill();
+            }
+          }
+          lowHwSlateCtrl.timer = setTimeout(drawTick, 125);
+        };
+
+        const stream = sCanvas.captureStream(8);
+        const track = stream.getVideoTracks()[0];
+        lowHwSlateCtrl = { track, timer: null };
+        drawTick();
+      }
+      networkState.activeSenders.forEach((sender) => {
+        if (sender && sender.track && sender.track.kind === 'video' && sender.track !== lowHwSlateCtrl.track) {
+          sender.replaceTrack(lowHwSlateCtrl.track).catch(() => {});
+        }
+      });
+    } else if (lowHwSlateCtrl) {
+      networkState.activeSenders.forEach((sender) => {
+        if (sender && sender.track === lowHwSlateCtrl.track) {
+          sender.replaceTrack(lowHwRawVideoTrack).catch(() => {});
+        }
+      });
+      cleanupLowHwSlate();
+    }
+  }
+
   function stopAllStreams() {
-    if (currentCameraContext) {
-      try { currentCameraContext.cleanup(); } catch (_) {}
-      currentCameraContext = null;
-    }
-    if (currentAudioContextCtrl) {
-      try { currentAudioContextCtrl.cleanup(); } catch (_) {}
-      currentAudioContextCtrl = null;
-    }
+    cleanupLowHwSlate();
+    lowHwRawVideoTrack = null;
+    activeCameraContexts.forEach((ctxCtrl) => {
+      try { ctxCtrl.cleanup(); } catch (_) {}
+    });
+    activeCameraContexts.clear();
+    currentCameraContext = null;
+
+    activeAudioCtrls.forEach((ctrl) => {
+      try { ctrl.cleanup(); } catch (_) {}
+    });
+    activeAudioCtrls.clear();
+    currentAudioContextCtrl = null;
+
     activeStreams.forEach((stream) => {
       try {
         stream.getTracks().forEach((track) => {
@@ -493,9 +698,9 @@ function initTeamuxPageHook() {
   };
 
   const networkState = {
-    guardianEnabled: safeLsGet('teamux_guardian_enabled') !== 'false',
-    bandwidthMode: safeLsGet('teamux_bandwidth_mode', 'auto'),
-    meteredMode: safeLsGet('teamux_metered_mode') === 'true',
+    guardianEnabled: true,
+    bandwidthMode: 'auto',
+    meteredMode: false,
     currentTier: '720p',
     currentRtt: 0,
     currentLoss: 0,
@@ -508,11 +713,7 @@ function initTeamuxPageHook() {
   };
 
   function saveNetworkSettings() {
-    try {
-      localStorage.setItem('teamux_guardian_enabled', networkState.guardianEnabled ? 'true' : 'false');
-      localStorage.setItem('teamux_bandwidth_mode', networkState.bandwidthMode);
-      localStorage.setItem('teamux_metered_mode', networkState.meteredMode ? 'true' : 'false');
-    } catch (_) {}
+    persistAllStudioSettings();
   }
 
   let telemetryTimer = null;
@@ -556,6 +757,18 @@ function initTeamuxPageHook() {
         }
         return sender;
       };
+
+      if (typeof pc.addTransceiver === 'function') {
+        const origAddTransceiver = pc.addTransceiver.bind(pc);
+        pc.addTransceiver = function (trackOrKind, init) {
+          const transceiver = origAddTransceiver(trackOrKind, init);
+          if (transceiver && transceiver.sender && ((typeof trackOrKind === 'string' && trackOrKind === 'video') || (trackOrKind && trackOrKind.kind === 'video'))) {
+            networkState.activeSenders.add(transceiver.sender);
+            applyBitrateToSender(transceiver.sender, networkState.currentTier);
+          }
+          return transceiver;
+        };
+      }
 
       return pc;
     };
@@ -647,6 +860,7 @@ function initTeamuxPageHook() {
       updateActiveCallBanner();
       updateNetworkDashboardUI();
       syncSelfViewMirrorState();
+      syncLowHwSlateSwap();
     }
   }
 
@@ -752,17 +966,23 @@ function initTeamuxPageHook() {
           );
         },
         cleanup: () => {
+          activeAudioCtrls.delete(ctrl);
+          if (currentAudioContextCtrl === ctrl) currentAudioContextCtrl = null;
           try { source.disconnect(); } catch (_) {}
           try { audioCtx.close(); } catch (_) {}
+          rawAudioTracks.forEach((t) => { try { if (t.readyState !== 'ended') t.stop(); } catch (_) {} });
         }
       };
 
-      if (currentAudioContextCtrl) {
-        try { currentAudioContextCtrl.cleanup(); } catch (_) {}
-      }
+      activeAudioCtrls.add(ctrl);
       currentAudioContextCtrl = ctrl;
 
       const processedTrack = dest.stream.getAudioTracks()[0];
+      const origAudioStop = processedTrack.stop.bind(processedTrack);
+      processedTrack.stop = () => {
+        ctrl.cleanup();
+        origAudioStop();
+      };
       processedTrack.addEventListener('ended', ctrl.cleanup);
       return [processedTrack];
     } catch (_) {
@@ -806,14 +1026,17 @@ function initTeamuxPageHook() {
             frameRate: { ideal: profile.fps }
           }).catch(() => {});
         }
+        lowHwRawVideoTrack = rawVideoTrack;
+        rawVideoTrack.addEventListener('ended', () => {
+          if (lowHwRawVideoTrack === rawVideoTrack) {
+            lowHwRawVideoTrack = null;
+            cleanupLowHwSlate();
+          }
+        });
         const passStream = new MediaStream([rawVideoTrack, ...processedAudioTracks]);
         studioState.activeVideoStream = passStream;
         showStudioWidget();
         return registerStream(passStream);
-      }
-
-      if (currentCameraContext) {
-        try { currentCameraContext.cleanup(); } catch (_) {}
       }
 
       const video = document.createElement('video');
@@ -832,11 +1055,16 @@ function initTeamuxPageHook() {
       let cachedVignette = null;
       let vignetteW = 0;
       let vignetteH = 0;
+      let cachedBrbBg = null;
+      let brbCacheW = 0;
+      let brbCacheH = 0;
+      let cachedAudioBg = null;
+      let audioCacheW = 0;
+      let audioCacheH = 0;
       let isRunning = true;
       let isFrameProcessing = false;
       let frameHandle = null;
       let lastRenderTime = 0;
-      let slateDrawnMode = null;
 
       let slateKeepAliveTimer = null;
 
@@ -861,6 +1089,7 @@ function initTeamuxPageHook() {
       const cleanup = () => {
         if (!isRunning) return;
         isRunning = false;
+        activeCameraContexts.delete(cameraCtx);
         if (slateKeepAliveTimer !== null) {
           clearTimeout(slateKeepAliveTimer);
           slateKeepAliveTimer = null;
@@ -901,112 +1130,53 @@ function initTeamuxPageHook() {
           }
         }
       };
+      activeCameraContexts.add(cameraCtx);
       currentCameraContext = cameraCtx;
 
       const drawAudioFirstSlate = () => {
         const w = canvas.width;
         const h = canvas.height;
+        if (!cachedAudioBg || audioCacheW !== w || audioCacheH !== h) {
+          cachedAudioBg = document.createElement('canvas');
+          cachedAudioBg.width = w;
+          cachedAudioBg.height = h;
+          audioCacheW = w;
+          audioCacheH = h;
+          renderAudioFirstStaticToCanvas(cachedAudioBg, cachedAudioBg.getContext('2d', { alpha: false }));
+        }
         const pulse = 0.55 + 0.45 * Math.sin(performance.now() / 400);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.filter = 'none';
         ctx.globalAlpha = 1.0;
         ctx.globalCompositeOperation = 'source-over';
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(cachedAudioBg, 0, 0);
 
         ctx.fillStyle = `rgba(239, 68, 68, ${pulse.toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(w / 2 - 142, h / 2 - 21, 6, 0, Math.PI * 2);
         ctx.fill();
-
-        ctx.fillStyle = '#ef4444';
-        ctx.font = 'bold 22px "Segoe UI", system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('Audio-First Mode Active', w / 2 + 8, h / 2 - 20);
-
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '14px "Segoe UI", system-ui, sans-serif';
-        ctx.fillText('Video upload paused to protect voice audio quality.', w / 2, h / 2 + 14);
-        ctx.fillText('Resuming automatically when network clears.', w / 2, h / 2 + 36);
       };
 
       const drawBeRightBackSlate = () => {
         const w = canvas.width;
         const h = canvas.height;
         const t = performance.now() / 1000;
+        if (!cachedBrbBg || brbCacheW !== w || brbCacheH !== h) {
+          cachedBrbBg = document.createElement('canvas');
+          cachedBrbBg.width = w;
+          cachedBrbBg.height = h;
+          brbCacheW = w;
+          brbCacheH = h;
+          renderSlateCardToCanvas(cachedBrbBg, cachedBrbBg.getContext('2d', { alpha: false }));
+        }
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.filter = 'none';
         ctx.globalAlpha = 1.0;
         ctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(cachedBrbBg, 0, 0);
 
-        // Rich multi-stop dark cosmic gradient background
-        const bgGrad = ctx.createLinearGradient(0, 0, w, h);
-        bgGrad.addColorStop(0, '#090d1f');
-        bgGrad.addColorStop(0.5, '#1e1b4b');
-        bgGrad.addColorStop(1, '#311042');
-        ctx.fillStyle = bgGrad;
-        ctx.fillRect(0, 0, w, h);
-
-        // Soft colorful glowing ambient orbs
-        const orb1 = ctx.createRadialGradient(w * 0.2, h * 0.25, 10, w * 0.2, h * 0.25, w * 0.35);
-        orb1.addColorStop(0, 'rgba(56, 189, 248, 0.26)');
-        orb1.addColorStop(1, 'rgba(56, 189, 248, 0)');
-        ctx.fillStyle = orb1;
-        ctx.fillRect(0, 0, w, h);
-
-        const orb2 = ctx.createRadialGradient(w * 0.82, h * 0.78, 10, w * 0.82, h * 0.78, w * 0.38);
-        orb2.addColorStop(0, 'rgba(236, 72, 153, 0.26)');
-        orb2.addColorStop(1, 'rgba(236, 72, 153, 0)');
-        ctx.fillStyle = orb2;
-        ctx.fillRect(0, 0, w, h);
-
-        // Center frosted card with colorful gradient border
-        const cardW = Math.min(w * 0.82, 540);
         const cardH = Math.min(h * 0.68, 250);
-        const cardX = (w - cardW) / 2;
         const cardY = (h - cardH) / 2;
-        const radius = 20;
-
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-        ctx.beginPath();
-        if (typeof ctx.roundRect === 'function') ctx.roundRect(cardX, cardY, cardW, cardH, radius);
-        else ctx.rect(cardX, cardY, cardW, cardH);
-        ctx.fill();
-
-        const borderGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
-        borderGrad.addColorStop(0, '#38bdf8');
-        borderGrad.addColorStop(0.35, '#a855f7');
-        borderGrad.addColorStop(0.7, '#ec4899');
-        borderGrad.addColorStop(1, '#fbbf24');
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = borderGrad;
-        ctx.stroke();
-
-        // Top pill badge
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillText('☕  STEPPED AWAY FOR A MOMENT', w / 2, cardY + cardH * 0.22);
-
-        // Fancy colorful gradient main heading: "Be Right Back!"
-        const titleSize = Math.max(28, Math.min(46, Math.round(w * 0.06)));
-        ctx.font = `800 ${titleSize}px "Segoe UI", system-ui, sans-serif`;
-        const textGrad = ctx.createLinearGradient(w * 0.25, 0, w * 0.75, 0);
-        textGrad.addColorStop(0, '#38bdf8');
-        textGrad.addColorStop(0.35, '#c084fc');
-        textGrad.addColorStop(0.7, '#f472b6');
-        textGrad.addColorStop(1, '#fbbf24');
-        ctx.fillStyle = textGrad;
-        ctx.fillText('Be Right Back!', w / 2, cardY + cardH * 0.46);
-
-        // Clean subtitle
-        ctx.font = '500 15px "Segoe UI", system-ui, sans-serif';
-        ctx.fillStyle = '#e2e8f0';
-        ctx.fillText("I'll be back in the meeting shortly — thank you!", w / 2, cardY + cardH * 0.67);
-
-        // Continuous gentle pulsing dots + glow keep canvas pixels updating ~8 FPS so WebRTC stays active
         const activeDot = Math.floor(t * 2.5) % 3;
         const pulse = 0.55 + 0.45 * Math.sin(t * 4.0);
         const dotColors = ['#38bdf8', '#c084fc', '#f472b6'];
@@ -1071,27 +1241,7 @@ function initTeamuxPageHook() {
           }
 
           if (isProcessingActive) {
-            let cVal = studioState.contrast;
-            let sVal = studioState.saturation;
-            let bVal = 100;
-            if (studioState.studioLightEnabled) { bVal += 6; cVal = Math.round(cVal * 1.03); sVal = Math.round(sVal * 1.04); }
-            if (studioState.shadows !== 0) { bVal += Math.round(studioState.shadows * 0.30); cVal = Math.round(cVal * (1 - studioState.shadows * 0.0018)); }
-            if (studioState.ambience > 0) { bVal += Math.round(studioState.ambience * 0.07); }
-
-            const filterParts = [];
-            if (bVal !== 100) filterParts.push(`brightness(${bVal}%)`);
-            if (cVal !== 100) filterParts.push(`contrast(${cVal}%)`);
-            if (studioState.grayscaleEnabled) {
-              filterParts.push('grayscale(100%)');
-            } else {
-              if (sVal !== 100) filterParts.push(`saturate(${sVal}%)`);
-              if (studioState.ambience > 0) {
-                const sepiaPct = Math.round((studioState.ambience / 100) * 16);
-                if (sepiaPct > 0) filterParts.push(`sepia(${sepiaPct}%)`);
-              }
-            }
-
-            ctx.filter = filterParts.length > 0 ? filterParts.join(' ') : 'none';
+            ctx.filter = getCachedFilterString();
             ctx.globalAlpha = 1.0;
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
@@ -1422,6 +1572,7 @@ function initTeamuxPageHook() {
       const isAct = currentTheme === key;
       const tCard = document.createElement('div');
       tCard.className = `teamux-theme-card ${isAct ? 'active' : ''}`;
+      tCard.dataset.themeKey = key;
       const tInfo = document.createElement('div');
       const tTitleRow = document.createElement('div');
       tTitleRow.className = 'teamux-theme-card-title';
@@ -1679,20 +1830,27 @@ function initTeamuxPageHook() {
     lockOverlay.appendChild(lockCard);
     document.body.appendChild(lockOverlay);
 
-    const tryUnlock = () => {
-      const pin = runtimeConfig.privacyPin;
-      if (pin && /^\d{4}$/.test(pin)) {
-        if (lockInput.value === pin) {
+    const tryUnlock = async () => {
+      if (!window.teamuxBridge || typeof window.teamuxBridge.verifyPrivacyPin !== 'function') return;
+      const pinVal = lockInput.value.trim();
+      lockBtn.disabled = true;
+      try {
+        const res = await window.teamuxBridge.verifyPrivacyPin(pinVal);
+        if (res && res.ok) {
+          runtimeConfig.isPrivacyLocked = false;
           lockOverlay.style.display = 'none';
           lockInput.value = '';
           lockErr.textContent = '';
         } else {
-          lockErr.textContent = 'Incorrect 4-digit PIN.';
+          const secs = res && res.retryAfterMs > 1000 ? ` Retry in ${Math.ceil(res.retryAfterMs / 1000)}s.` : '';
+          lockErr.textContent = `Incorrect 4-digit PIN.${secs}`;
           lockInput.value = '';
           lockInput.focus();
         }
-      } else {
-        lockOverlay.style.display = 'none';
+      } catch (_) {
+        lockErr.textContent = 'Verification error.';
+      } finally {
+        lockBtn.disabled = false;
       }
     };
     lockBtn.addEventListener('click', tryUnlock);
@@ -1740,6 +1898,7 @@ function initTeamuxPageHook() {
     toggleAway?.addEventListener('change', () => {
       studioState.awaySlateActive = toggleAway.checked;
       syncSelfViewMirrorState();
+      syncLowHwSlateSwap();
       if (!studioState.awaySlateActive && currentCameraContext) currentCameraContext.resumeRender();
     });
     toggleNoise?.addEventListener('change', () => { studioState.noiseGateEnabled = toggleNoise.checked; saveStudioSettings(); });
@@ -1816,25 +1975,37 @@ function initTeamuxPageHook() {
     if (card && pill) { pill.style.display = 'none'; card.style.display = 'flex'; }
   }
 
-  function togglePrivacyLockUI() {
+  function applyPrivacyLockState(state) {
     if (!isTopFrame) return;
+    if (state && typeof state === 'object') {
+      runtimeConfig.isPrivacyLocked = Boolean(state.locked);
+      if (typeof state.hasPin === 'boolean') runtimeConfig.hasPrivacyPin = state.hasPin;
+    }
+    if (runtimeConfig.isPrivacyLocked && document.body && !document.getElementById('teamux-privacy-lock')) {
+      injectStudioUI();
+    }
     const overlay = document.getElementById('teamux-privacy-lock');
     if (!overlay) return;
-    const isVisible = overlay.style.display === 'flex';
-    if (isVisible) {
-      if (!runtimeConfig.privacyPin) overlay.style.display = 'none';
+
+    if (!runtimeConfig.isPrivacyLocked) {
+      overlay.style.display = 'none';
       return;
     }
+
     const pinInput = document.getElementById('teamux-lock-pin');
     const sub = document.getElementById('teamux-lock-sub');
-    const hasPin = Boolean(runtimeConfig.privacyPin && /^\d{4}$/.test(runtimeConfig.privacyPin));
+    const err = document.getElementById('teamux-lock-err');
+    const hasPin = Boolean(runtimeConfig.hasPrivacyPin);
     if (pinInput) {
       pinInput.style.display = hasPin ? 'block' : 'none';
-      pinInput.value = '';
+      if (overlay.style.display !== 'flex') pinInput.value = '';
     }
+    if (err && overlay.style.display !== 'flex') err.textContent = '';
     if (sub) sub.textContent = hasPin ? 'Enter your 4-digit PIN to unlock.' : 'Screen hidden for branch desk privacy.';
     overlay.style.display = 'flex';
-    if (hasPin && pinInput) setTimeout(() => pinInput.focus(), 50);
+    if (hasPin && pinInput && document.activeElement !== pinInput) {
+      setTimeout(() => pinInput.focus(), 50);
+    }
   }
 
   function updateStudioPillNetworkBadge() {
@@ -1846,35 +2017,45 @@ function initTeamuxPageHook() {
     badge.style.background = networkState.currentTier === 'audio-only' ? '#dc2626' : (networkState.currentTier === '360p' ? '#d97706' : 'rgba(255,255,255,0.15)');
   }
 
+  let lastNetDashKey = '';
   function updateNetworkDashboardUI() {
     if (!isTopFrame) return;
+    const rtt = networkState.currentRtt || 0;
+    const loss = networkState.currentLoss || 0;
+    const tier = networkState.currentTier;
+    const savedMb = (networkState.bytesSaved / (1024 * 1024)).toFixed(1);
+    const dashKey = `${rtt}|${loss}|${tier}|${savedMb}`;
+    if (dashKey === lastNetDashKey) return;
+    lastNetDashKey = dashKey;
+
     const rttEl = document.getElementById('teamux-net-rtt');
     const lossEl = document.getElementById('teamux-net-loss');
     const tierEl = document.getElementById('teamux-net-tier');
     const savedEl = document.getElementById('teamux-net-saved');
     const statusEl = document.getElementById('teamux-net-badge-status');
 
-    if (rttEl) rttEl.textContent = `${networkState.currentRtt || 0} ms`;
+    if (rttEl) rttEl.textContent = `${rtt} ms`;
     if (lossEl) {
-      lossEl.textContent = `${networkState.currentLoss || 0}%`;
-      lossEl.style.color = (networkState.currentLoss || 0) > 5 ? '#f87171' : '#f4f4f5';
+      lossEl.textContent = `${loss}%`;
+      lossEl.style.color = loss > 5 ? '#f87171' : '#f4f4f5';
     }
     if (tierEl) {
-      const prof = QUALITY_PROFILES[networkState.currentTier] || QUALITY_PROFILES['720p'];
+      const prof = QUALITY_PROFILES[tier] || QUALITY_PROFILES['720p'];
       tierEl.textContent = `${prof.icon} ${prof.badge}`;
     }
     if (savedEl) {
-      savedEl.textContent = `${(networkState.bytesSaved / (1024 * 1024)).toFixed(1)} MB`;
+      savedEl.textContent = `${savedMb} MB`;
     }
     if (statusEl) {
       statusEl.className = 'teamux-status-badge';
-      if (networkState.currentTier === 'audio-only') { statusEl.classList.add('teamux-status-critical'); statusEl.textContent = 'Audio-First'; }
-      else if (networkState.currentTier === '360p') { statusEl.classList.add('teamux-status-poor'); statusEl.textContent = 'Eco Saver'; }
-      else if (networkState.currentTier === '480p') { statusEl.classList.add('teamux-status-moderate'); statusEl.textContent = 'Balanced'; }
+      if (tier === 'audio-only') { statusEl.classList.add('teamux-status-critical'); statusEl.textContent = 'Audio-First'; }
+      else if (tier === '360p') { statusEl.classList.add('teamux-status-poor'); statusEl.textContent = 'Eco Saver'; }
+      else if (tier === '480p') { statusEl.classList.add('teamux-status-moderate'); statusEl.textContent = 'Balanced'; }
       else { statusEl.classList.add('teamux-status-good'); statusEl.textContent = 'Optimal'; }
     }
   }
 
+  let lastBannerStateKey = '';
   function updateActiveCallBanner() {
     const localActive = isLocalCallActive();
     if (localActive !== lastReportedLocalCall) {
@@ -1890,6 +2071,10 @@ function initTeamuxPageHook() {
     // Only show "RETURN TO MEETING" banner if a call is active AND user is away from main stage / in corner PIP
     const onMainStage = hasActiveCallDOM() && !hasReturnToCallPip();
     const shouldShowBanner = isCallActive && !onMainStage;
+    const stateKey = `${shouldShowBanner}|${networkState.audioFirstEngaged}|${networkState.currentTier}`;
+    if (stateKey === lastBannerStateKey) return;
+    lastBannerStateKey = stateKey;
+
     banner.style.display = shouldShowBanner ? 'flex' : 'none';
     if (!shouldShowBanner) return;
 
@@ -1932,10 +2117,114 @@ function initTeamuxPageHook() {
     } catch (_) {}
   }
 
+  const syncStudioUIFromState = () => {
+    if (!isTopFrame || typeof document === 'undefined') return;
+    const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
+    const setRng = (id, valId, val, unit) => {
+      const el = document.getElementById(id);
+      const vEl = document.getElementById(valId);
+      if (el) el.value = String(val);
+      if (vEl) vEl.textContent = `${unit === '+/-' && val > 0 ? '+' : ''}${val}${unit === '+/-' ? '' : unit}`;
+    };
+    setChk('teamux-toggle-beauty', studioState.beautyEnabled);
+    setRng('teamux-range-level', 'teamux-level-val', studioState.beautyLevel, '%');
+    setChk('teamux-toggle-light', studioState.studioLightEnabled);
+    setChk('teamux-toggle-vignette', studioState.vignetteEnabled);
+    setChk('teamux-toggle-mirror', studioState.mirrorCamera);
+    setChk('teamux-toggle-noisegate', studioState.noiseGateEnabled);
+    setChk('teamux-toggle-ptt', studioState.pushToTalkEnabled);
+    setChk('teamux-toggle-grayscale', studioState.grayscaleEnabled);
+    setRng('teamux-range-contrast', 'teamux-contrast-val', studioState.contrast, '%');
+    setRng('teamux-range-sat', 'teamux-sat-val', studioState.saturation, '%');
+    setRng('teamux-range-shadows', 'teamux-shadows-val', studioState.shadows, '+/-');
+    setRng('teamux-range-ambience', 'teamux-ambience-val', studioState.ambience, '%');
+    setChk('teamux-toggle-guardian', networkState.guardianEnabled);
+    setChk('teamux-toggle-metered', networkState.meteredMode);
+    const selBw = document.getElementById('teamux-select-bandwidth');
+    if (selBw) selBw.value = networkState.bandwidthMode;
+
+    document.querySelectorAll('.teamux-theme-card').forEach((tc) => {
+      const active = tc.dataset.themeKey === currentTheme;
+      tc.classList.toggle('active', active);
+    });
+  };
+
+  const applyStudioStateFromStore = (studioCfg) => {
+    if (!studioCfg || typeof studioCfg !== 'object') return;
+    if (typeof studioCfg.beautyEnabled === 'boolean') studioState.beautyEnabled = studioCfg.beautyEnabled;
+    if (typeof studioCfg.beautyLevel === 'number') studioState.beautyLevel = studioCfg.beautyLevel;
+    if (typeof studioCfg.studioLightEnabled === 'boolean') studioState.studioLightEnabled = studioCfg.studioLightEnabled;
+    if (typeof studioCfg.vignetteEnabled === 'boolean') studioState.vignetteEnabled = studioCfg.vignetteEnabled;
+    if (typeof studioCfg.mirrorCamera === 'boolean') studioState.mirrorCamera = studioCfg.mirrorCamera;
+    if (typeof studioCfg.grayscaleEnabled === 'boolean') studioState.grayscaleEnabled = studioCfg.grayscaleEnabled;
+    if (typeof studioCfg.contrast === 'number') studioState.contrast = studioCfg.contrast;
+    if (typeof studioCfg.saturation === 'number') studioState.saturation = studioCfg.saturation;
+    if (typeof studioCfg.shadows === 'number') studioState.shadows = studioCfg.shadows;
+    if (typeof studioCfg.ambience === 'number') studioState.ambience = studioCfg.ambience;
+    if (typeof studioCfg.noiseGateEnabled === 'boolean') studioState.noiseGateEnabled = studioCfg.noiseGateEnabled;
+    if (typeof studioCfg.pushToTalkEnabled === 'boolean') studioState.pushToTalkEnabled = studioCfg.pushToTalkEnabled;
+    if (typeof studioCfg.activeTab === 'string') studioState.activeTab = studioCfg.activeTab;
+    if (typeof studioCfg.guardianEnabled === 'boolean') networkState.guardianEnabled = studioCfg.guardianEnabled;
+    if (typeof studioCfg.bandwidthMode === 'string') networkState.bandwidthMode = studioCfg.bandwidthMode;
+    if (typeof studioCfg.meteredMode === 'boolean') networkState.meteredMode = studioCfg.meteredMode;
+    if (studioCfg.theme && THEMES[studioCfg.theme]) {
+      currentTheme = studioCfg.theme;
+      if (isTopFrame && typeof document !== 'undefined') applyTheme(currentTheme, true);
+    }
+    syncStudioUIFromState();
+  };
+
+  const migrateLegacyLocalStorageOnce = () => {
+    if (!isTopFrame) return;
+    try {
+      const legacyMap = {
+        theme: safeLsGet('teamux_theme'),
+        beautyEnabled: safeLsGet('teamux_beauty_enabled') !== null ? safeLsGet('teamux_beauty_enabled') !== 'false' : undefined,
+        beautyLevel: safeLsGet('teamux_beauty_level') !== null ? parseInt(safeLsGet('teamux_beauty_level'), 10) : undefined,
+        studioLightEnabled: safeLsGet('teamux_light_enabled') !== null ? safeLsGet('teamux_light_enabled') !== 'false' : undefined,
+        vignetteEnabled: safeLsGet('teamux_vignette_enabled') !== null ? safeLsGet('teamux_vignette_enabled') === 'true' : undefined,
+        mirrorCamera: safeLsGet('teamux_mirror_camera') !== null ? safeLsGet('teamux_mirror_camera') === 'true' : undefined,
+        grayscaleEnabled: safeLsGet('teamux_grayscale_enabled') !== null ? safeLsGet('teamux_grayscale_enabled') === 'true' : undefined,
+        contrast: safeLsGet('teamux_contrast') !== null ? parseInt(safeLsGet('teamux_contrast'), 10) : undefined,
+        saturation: safeLsGet('teamux_saturation') !== null ? parseInt(safeLsGet('teamux_saturation'), 10) : undefined,
+        shadows: safeLsGet('teamux_shadows') !== null ? parseInt(safeLsGet('teamux_shadows'), 10) : undefined,
+        ambience: safeLsGet('teamux_ambience') !== null ? parseInt(safeLsGet('teamux_ambience'), 10) : undefined,
+        noiseGateEnabled: safeLsGet('teamux_noise_gate') !== null ? safeLsGet('teamux_noise_gate') === 'true' : undefined,
+        pushToTalkEnabled: safeLsGet('teamux_ptt') !== null ? safeLsGet('teamux_ptt') === 'true' : undefined,
+        activeTab: safeLsGet('teamux_active_tab'),
+        guardianEnabled: safeLsGet('teamux_guardian_enabled') !== null ? safeLsGet('teamux_guardian_enabled') !== 'false' : undefined,
+        bandwidthMode: safeLsGet('teamux_bandwidth_mode'),
+        meteredMode: safeLsGet('teamux_metered_mode') !== null ? safeLsGet('teamux_metered_mode') === 'true' : undefined
+      };
+      const cleanMigrated = { migratedFromLocalStorage: true };
+      Object.keys(legacyMap).forEach((k) => {
+        if (legacyMap[k] !== undefined && legacyMap[k] !== null && !Number.isNaN(legacyMap[k])) {
+          cleanMigrated[k] = legacyMap[k];
+        }
+      });
+      [
+        'teamux_theme', 'teamux_beauty_enabled', 'teamux_beauty_level', 'teamux_light_enabled',
+        'teamux_vignette_enabled', 'teamux_mirror_camera', 'teamux_grayscale_enabled',
+        'teamux_contrast', 'teamux_saturation', 'teamux_shadows', 'teamux_ambience',
+        'teamux_noise_gate', 'teamux_ptt', 'teamux_active_tab', 'teamux_guardian_enabled',
+        'teamux_bandwidth_mode', 'teamux_metered_mode'
+      ].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} });
+
+      applyStudioStateFromStore(cleanMigrated);
+      window.teamuxBridge?.saveStudioSettings(cleanMigrated);
+    } catch (_) {}
+  };
+
   // Sync runtime config from main process
   const applyRuntimeConfig = (cfg) => {
     if (!cfg || typeof cfg !== 'object') return;
     Object.assign(runtimeConfig, cfg);
+    if (cfg.studio) {
+      applyStudioStateFromStore(cfg.studio);
+      if (isTopFrame && !cfg.studio.migratedFromLocalStorage) {
+        migrateLegacyLocalStorageOnce();
+      }
+    }
     if (typeof cfg.adaptiveNetworkGuardian === 'boolean') {
       networkState.guardianEnabled = cfg.adaptiveNetworkGuardian;
     }
@@ -1943,12 +2232,16 @@ function initTeamuxPageHook() {
       networkState.bandwidthMode = cfg.bandwidthMode;
       evaluateAndApplyAdaptiveNetwork(networkState.currentRtt, networkState.currentLoss, networkState.currentBitrate);
     }
+    if (isTopFrame) {
+      applyPrivacyLockState({ locked: runtimeConfig.isPrivacyLocked, hasPin: runtimeConfig.hasPrivacyPin });
+    }
   };
 
   window.addEventListener('teamux-runtime-config', (ev) => applyRuntimeConfig(ev.detail));
   window.teamuxBridge?.onConfigUpdated(applyRuntimeConfig);
+  window.teamuxBridge?.onStudioConfigUpdated(applyStudioStateFromStore);
   window.teamuxBridge?.onShowStudio(showStudioWidget);
-  window.teamuxBridge?.onTogglePrivacyLock(togglePrivacyLockUI);
+  window.teamuxBridge?.onPrivacyLockState(applyPrivacyLockState);
   window.teamuxBridge?.onCallStateSync((active) => {
     syncedRemoteCallActive = Boolean(active);
     updateActiveCallBanner();
@@ -2071,11 +2364,17 @@ function initTeamuxPageHook() {
     }
   }
 
+  let popoutRetryTimer = null;
+
   function navigatePopoutToTarget(target) {
     if (!isTopFrame || !target) return;
     if (popoutNavTimer) {
       clearInterval(popoutNavTimer);
       popoutNavTimer = null;
+    }
+    if (popoutRetryTimer) {
+      clearTimeout(popoutRetryTimer);
+      popoutRetryTimer = null;
     }
 
     let firstButtonSeenAt = 0;
@@ -2096,7 +2395,8 @@ function initTeamuxPageHook() {
       window.teamuxBridge?.markPopoutTargetApplied();
 
       // Safety recovery: if target pane stays empty after switching, re-trigger once cleanly
-      setTimeout(() => {
+      popoutRetryTimer = setTimeout(() => {
+        popoutRetryTimer = null;
         if (!hasNonEmptyPopoutContent()) {
           const retryEl = findMatchingPopoutNavItem(target);
           if (retryEl) clickPopoutNavElement(retryEl);
@@ -2119,6 +2419,13 @@ function initTeamuxPageHook() {
   }
 
   if (isTopFrame) {
+    window.addEventListener('pointerdown', (ev) => {
+      if (isBrowsePopoutWindow && ev.isTrusted && popoutRetryTimer) {
+        clearTimeout(popoutRetryTimer);
+        popoutRetryTimer = null;
+      }
+    }, true);
+
     window.teamuxBridge?.getWindowRole().then((role) => {
       if (role && role.isBrowsePopout) {
         isBrowsePopoutWindow = true;
@@ -2284,7 +2591,11 @@ function initTeamuxPageHook() {
       }
 
       if ((e.key === 'Enter' || e.key === ' ') && document.activeElement) {
-        const targetInfo = findSidebarNavTarget({ target: document.activeElement });
+        let deepActive = document.activeElement;
+        while (deepActive && deepActive.shadowRoot && deepActive.shadowRoot.activeElement) {
+          deepActive = deepActive.shadowRoot.activeElement;
+        }
+        const targetInfo = findSidebarNavTarget({ target: deepActive });
         if (targetInfo) {
           e.preventDefault();
           e.stopPropagation();
@@ -2303,7 +2614,7 @@ function initTeamuxPageHook() {
     style.textContent = '[data-tid="download-desktop-app-banner"],[data-tid="app-download-banner"],.download-desktop-banner,.use-desktop-app-bar{display:none!important;}';
     (document.head || document.documentElement).appendChild(style);
 
-    applyTheme(currentTheme);
+    applyTheme(currentTheme, true);
     injectStudioUI();
     if (isBrowsePopoutWindow && !studioState.activeVideoStream) {
       const studioEl = document.getElementById('teamux-studio-widget');
@@ -2311,15 +2622,17 @@ function initTeamuxPageHook() {
     }
     updateActiveCallBanner();
     syncSelfViewMirrorState();
+    applyPrivacyLockState();
 
-    // Watchdog for SPA navigation & cross-frame call state sync (lightweight)
+    // Watchdog for SPA navigation, lock enforcement & cross-frame call state sync (lightweight)
     setInterval(() => {
       if (document.body && !document.getElementById('teamux-studio-widget')) injectStudioUI();
+      if (runtimeConfig.isPrivacyLocked) applyPrivacyLockState();
       if (isBrowsePopoutWindow && !studioState.activeVideoStream) {
         const studioEl = document.getElementById('teamux-studio-widget');
         if (studioEl) studioEl.style.display = 'none';
       }
-      if (!document.getElementById('teamux-theme-styles') && currentTheme !== 'default') applyTheme(currentTheme);
+      if (!document.getElementById('teamux-theme-styles') && currentTheme !== 'default') applyTheme(currentTheme, true);
       updateActiveCallBanner();
       syncSelfViewMirrorState();
       if (runtimeConfig.loudRingAlert && document.querySelector('[data-tid="accept-call-button"], [aria-label*="Accept with audio"]')) {
@@ -2336,11 +2649,13 @@ function initTeamuxPageHook() {
 
     // Keyboard shortcuts: Ctrl+Shift+V (Away Slate), Ctrl+Space (Push-to-Talk)
     window.addEventListener('keydown', (e) => {
+      if (runtimeConfig.isPrivacyLocked) return;
       if (e.ctrlKey && e.shiftKey && e.code === 'KeyV') {
         studioState.awaySlateActive = !studioState.awaySlateActive;
         const chk = document.getElementById('teamux-toggle-away');
         if (chk) chk.checked = studioState.awaySlateActive;
         syncSelfViewMirrorState();
+        syncLowHwSlateSwap();
         if (!studioState.awaySlateActive && currentCameraContext) currentCameraContext.resumeRender();
       }
       if (studioState.pushToTalkEnabled && e.ctrlKey && e.code === 'Space' && !studioState.pttActive) {
@@ -2377,16 +2692,19 @@ function initTeamuxPageHook() {
   window.addEventListener('beforeunload', stopAllStreams);
 }
 
-// Execute page-world hook immediately in the main world
-try {
-  webFrame.executeJavaScript(`(${initTeamuxPageHook.toString()})();`);
-} catch (err) {
-  console.error('[Teamux Preload] Failed to inject page hook:', err);
-}
-
-// Fetch runtime config from main process and sync it into the page world
-ipcRenderer.invoke('get-runtime-config').then((cfg) => {
+// Execute page-world hook only on authorized Teams origins
+if (IS_TEAMS_ALLOWED_HOST) {
   try {
-    webFrame.executeJavaScript(`window.dispatchEvent(new CustomEvent('teamux-runtime-config', { detail: ${JSON.stringify(cfg)} }));`);
-  } catch (_) {}
-}).catch(() => {});
+    webFrame.executeJavaScript(`(${initTeamuxPageHook.toString()})();`);
+  } catch (err) {
+    console.error('[Teamux Preload] Failed to inject page hook:', err);
+  }
+
+  // Fetch runtime config from main process and sync it into the page world
+  ipcRenderer.invoke('get-runtime-config').then((cfg) => {
+    if (!cfg) return;
+    try {
+      webFrame.executeJavaScript(`window.dispatchEvent(new CustomEvent('teamux-runtime-config', { detail: ${JSON.stringify(cfg)} }));`);
+    } catch (_) {}
+  }).catch(() => {});
+}

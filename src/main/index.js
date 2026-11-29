@@ -1,5 +1,5 @@
 // src/main/index.js
-// Main process entry point for Teamux v2.1.1
+// Main process entry point for Teamux v2.2.0
 
 const { app, BrowserWindow, session, ipcMain, shell, screen, dialog } = require('electron');
 const path = require('path');
@@ -37,6 +37,10 @@ let mainWindow = null;
 let settingsWindow = null;
 let browsePopoutWindow = null;
 let pendingPopoutTarget = null;
+let isPrivacyLocked = false;
+let failedPinAttempts = 0;
+let pinLockoutUntil = 0;
+
 const allActiveWindows = new Set();
 const configuredSessions = new Set();
 const activeCallFramesByWc = new Map();
@@ -60,6 +64,30 @@ function openSafeExternalUrl(rawUrl) {
   }
 }
 
+function resolveSafeTeamsLaunchUrl(argv) {
+  if (!Array.isArray(argv)) return null;
+  for (const arg of argv) {
+    if (typeof arg !== 'string') continue;
+    const trimmed = arg.trim();
+    if (/^msteams:/i.test(trimmed)) {
+      try {
+        const rest = trimmed.replace(/^msteams:\/{0,2}/i, '');
+        let candidate = '';
+        if (/^(teams\.cloud\.microsoft|teams\.microsoft\.com|teams\.live\.com)\//i.test(rest)) {
+          candidate = `https://${rest}`;
+        } else {
+          const cleanPath = rest.replace(/^\/+/, '');
+          candidate = `https://teams.cloud.microsoft/${cleanPath}`;
+        }
+        if (isTrustedOrigin(candidate)) return candidate;
+      } catch (_) {}
+    } else if (/^https:\/\//i.test(trimmed) && isTrustedOrigin(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
 function getProfilePartition(profileKey) {
   const safeKey = ALLOWED_PROFILES.has(profileKey) ? profileKey : 'default';
   if (safeKey === 'default') return undefined; // defaultSession preserves existing logins on upgrade
@@ -71,6 +99,33 @@ function ensureSessionConfigured(targetSession) {
   configuredSessions.add(targetSession);
   setupUserAgent(targetSession);
   setupMediaHandlers(targetSession, () => mainWindow);
+}
+
+function isAuthorizedTeamsSender(event) {
+  try {
+    const wc = event && event.sender;
+    if (!wc || wc.isDestroyed()) return false;
+    const win = BrowserWindow.fromWebContents(wc);
+    if (!win || !allActiveWindows.has(win)) return false;
+    if (win === settingsWindow) return false;
+    const frameUrl = (event.senderFrame && event.senderFrame.url) || '';
+    const topUrl = wc.getURL() || '';
+    if (frameUrl && frameUrl !== 'about:blank') {
+      return isTrustedOrigin(frameUrl);
+    }
+    return isTrustedOrigin(topUrl);
+  } catch (_) {
+    return false;
+  }
+}
+
+function isAuthorizedSettingsSender(event) {
+  try {
+    if (!settingsWindow || settingsWindow.isDestroyed()) return false;
+    return BrowserWindow.fromWebContents(event.sender) === settingsWindow;
+  } catch (_) {
+    return false;
+  }
 }
 
 // Clamp and validate window bounds so the window never goes off-screen
@@ -149,22 +204,68 @@ function resetMainWindowPosition() {
   store.set('isMaximized', false);
 }
 
+function broadcastPrivacyLockState() {
+  const payload = {
+    locked: isPrivacyLocked,
+    hasPin: store.hasPrivacyPin()
+  };
+  allActiveWindows.forEach((win) => {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('privacy-lock-state', payload);
+    }
+  });
+}
+
+function setPrivacyLock(locked) {
+  isPrivacyLocked = Boolean(locked);
+  if (isPrivacyLocked && settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.close();
+  }
+  broadcastPrivacyLockState();
+}
+
 function triggerPrivacyLock() {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('toggle-privacy-lock');
+  if (!isPrivacyLocked) {
+    setPrivacyLock(true);
+    return;
+  }
+  // Never unlock via Ctrl+L shortcut if a 4-digit PIN is configured
+  if (!store.hasPrivacyPin()) {
+    setPrivacyLock(false);
   }
 }
 
+function parseSemver(raw) {
+  const clean = String(raw || '').trim().replace(/^v/i, '');
+  const [corePart, prePart] = clean.split('-', 2);
+  const nums = corePart.split('.').map((n) => {
+    const parsed = parseInt(n, 10);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  });
+  return {
+    major: nums[0] || 0,
+    minor: nums[1] || 0,
+    patch: nums[2] || 0,
+    pre: prePart || ''
+  };
+}
+
 function compareVersions(a, b) {
-  const pa = String(a).replace(/^v/i, '').split('.').map(Number);
-  const pb = String(b).replace(/^v/i, '').split('.').map(Number);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const na = pa[i] || 0;
-    const nb = pb[i] || 0;
-    if (na > nb) return 1;
-    if (na < nb) return -1;
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (const key of ['major', 'minor', 'patch']) {
+    if (pa[key] > pb[key]) return 1;
+    if (pa[key] < pb[key]) return -1;
   }
-  return 0;
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  if (pa.pre === pb.pre) return 0;
+  return pa.pre > pb.pre ? 1 : -1;
+}
+
+function showSafeMessageBox(options) {
+  const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  return parentWin ? dialog.showMessageBox(parentWin, options) : dialog.showMessageBox(options);
 }
 
 function checkForUpdates(silent = false) {
@@ -185,7 +286,7 @@ function checkForUpdates(silent = false) {
         const latestTag = data && data.tag_name;
         if (!latestTag) {
           if (!silent) {
-            dialog.showMessageBox(mainWindow, {
+            showSafeMessageBox({
               type: 'info',
               title: 'Teamux Updates',
               message: `You are running Teamux v${currentVersion}. Could not read latest release tag.`
@@ -195,7 +296,7 @@ function checkForUpdates(silent = false) {
         }
         const cmp = compareVersions(latestTag, currentVersion);
         if (cmp > 0) {
-          dialog.showMessageBox(mainWindow, {
+          showSafeMessageBox({
             type: 'info',
             title: 'Teamux Update Available',
             message: `A new version of Teamux (${latestTag}) is available!`,
@@ -205,11 +306,14 @@ function checkForUpdates(silent = false) {
             cancelId: 1
           }).then(({ response }) => {
             if (response === 0) {
-              openSafeExternalUrl(data.html_url || 'https://github.com/quietbytehq/Teamux/releases/latest');
+              const targetUrl = typeof data.html_url === 'string' && data.html_url.startsWith('https://github.com/quietbytehq/')
+                ? data.html_url
+                : 'https://github.com/quietbytehq/Teamux/releases/latest';
+              openSafeExternalUrl(targetUrl);
             }
           }).catch(() => {});
         } else if (!silent) {
-          dialog.showMessageBox(mainWindow, {
+          showSafeMessageBox({
             type: 'info',
             title: 'Teamux Up to Date',
             message: `You are on the latest version (v${currentVersion}).`
@@ -217,7 +321,7 @@ function checkForUpdates(silent = false) {
         }
       } catch (_) {
         if (!silent) {
-          dialog.showMessageBox(mainWindow, {
+          showSafeMessageBox({
             type: 'warning',
             title: 'Update Check Failed',
             message: 'Unable to check for updates right now. Please check your internet connection.'
@@ -229,7 +333,7 @@ function checkForUpdates(silent = false) {
 
   req.on('error', () => {
     if (!silent) {
-      dialog.showMessageBox(mainWindow, {
+      showSafeMessageBox({
         type: 'warning',
         title: 'Update Check Failed',
         message: 'Unable to reach GitHub Releases. Please verify your internet connection.'
@@ -254,9 +358,41 @@ function attachNavigationSecurity(win) {
       openSafeExternalUrl(url);
     }
   });
+
+  // Restrict subframes against navigating to arbitrary external or executable schemes
+  win.webContents.on('will-frame-navigate', (event) => {
+    const url = event.url || '';
+    if (url === 'about:blank' || url.startsWith('blob:') || isTrustedOrigin(url)) {
+      return;
+    }
+    event.preventDefault();
+    console.warn(`[Teamux Security] Blocked untrusted subframe navigation: ${url.slice(0, 120)}`);
+  });
+
+  // Never allow <webview> tags inside Teams renderers
+  win.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+    console.warn('[Teamux Security] Blocked unauthorized webview attachment.');
+  });
+
+  // Prevent bypassing Privacy Lock via reload or DevTools shortcuts
+  win.webContents.on('before-input-event', (event, input) => {
+    if (!isPrivacyLocked) return;
+    const mod = input.control || input.meta;
+    const key = String(input.key || '').toLowerCase();
+    const isReloadKey = key === 'f5' || (mod && key === 'r');
+    const isDevToolsKey = key === 'f12' || (mod && input.shift && (key === 'i' || key === 'j' || key === 'c'));
+    if (isReloadKey || isDevToolsKey) {
+      event.preventDefault();
+    }
+  });
 }
 
-async function createMainWindow() {
+function isFrameUrlAllowedForSubframe(url) {
+  return url === 'about:blank' || url.startsWith('blob:') || isTrustedOrigin(url);
+}
+
+async function createMainWindow(initialDeepLinkUrl = null) {
   const rawBounds = store.get('windowBounds', { width: 1280, height: 820 });
   const bounds = sanitizeWindowBounds(rawBounds);
   const isMaximized = store.get('isMaximized', false);
@@ -342,7 +478,7 @@ async function createMainWindow() {
 
   mainWindow.on('unresponsive', () => {
     console.warn('[Teamux] Window became unresponsive.');
-    dialog.showMessageBox(mainWindow, {
+    showSafeMessageBox({
       type: 'warning',
       title: 'Teamux Unresponsive',
       message: 'Microsoft Teams is not responding. Would you like to reload or exit?',
@@ -350,7 +486,7 @@ async function createMainWindow() {
       defaultId: 1,
       cancelId: 0
     }).then(({ response }) => {
-      if (response === 1 && mainWindow && !mainWindow.isDestroyed()) {
+      if (response === 1 && mainWindow && !mainWindow.isDestroyed() && !isPrivacyLocked) {
         mainWindow.reload();
       } else if (response === 2) {
         app.isQuitting = true;
@@ -385,7 +521,7 @@ async function createMainWindow() {
     });
   });
 
-  const teamsUrl = store.get('teamsUrl', 'https://teams.cloud.microsoft/');
+  const teamsUrl = initialDeepLinkUrl || store.get('teamsUrl', 'https://teams.cloud.microsoft/');
   const safeTeamsUrl = isTrustedOrigin(teamsUrl) ? teamsUrl : 'https://teams.cloud.microsoft/';
   console.log(`[Teamux] Loading Microsoft Teams (${activeProfile}) from: ${safeTeamsUrl}`);
   mainWindow.loadURL(safeTeamsUrl);
@@ -394,33 +530,58 @@ async function createMainWindow() {
 }
 
 async function switchAccountProfile(profileKey) {
+  if (isPrivacyLocked) return;
   const safeKey = ALLOWED_PROFILES.has(profileKey) ? profileKey : 'default';
   if (store.get('activeProfile', 'default') === safeKey) return;
   store.set('activeProfile', safeKey);
 
+  // Close stale profile windows (pop-outs and settings) cleanly before switching
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.destroy();
+    settingsWindow = null;
+  }
+  if (browsePopoutWindow && !browsePopoutWindow.isDestroyed()) {
+    allActiveWindows.delete(browsePopoutWindow);
+    browsePopoutWindow.destroy();
+    browsePopoutWindow = null;
+    pendingPopoutTarget = null;
+  }
+
   const oldWin = mainWindow;
+  const wasAlwaysOnTop = Boolean(oldWin && !oldWin.isDestroyed() && oldWin.isAlwaysOnTop());
   mainWindow = null;
   if (oldWin && !oldWin.isDestroyed()) {
     oldWin.destroy();
   }
   await createMainWindow();
+  if (wasAlwaysOnTop && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setAlwaysOnTop(true);
+  }
   rebuildAppMenus();
 }
 
 function openSettingsDialog() {
+  if (isPrivacyLocked) return;
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.show();
     settingsWindow.focus();
     return;
   }
 
+  const display = screen.getPrimaryDisplay();
+  const workArea = display ? display.workArea : { width: 1280, height: 800 };
+  const targetWidth = Math.min(620, Math.max(520, workArea.width - 40));
+  const targetHeight = Math.min(700, Math.max(480, workArea.height - 40));
+
   settingsWindow = new BrowserWindow({
     title: 'Teamux Preferences',
     parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
     modal: true,
-    width: 620,
-    height: 690,
-    resizable: false,
+    width: targetWidth,
+    height: targetHeight,
+    minWidth: 520,
+    minHeight: 480,
+    resizable: true,
     minimizable: false,
     maximizable: false,
     autoHideMenuBar: true,
@@ -441,23 +602,41 @@ function openSettingsDialog() {
 }
 
 function rebuildAppMenus() {
+  const alwaysOnTop = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isAlwaysOnTop());
   buildAppMenu(mainWindow, openSettingsDialog, {
     bringAllToFront: bringAllTeamuxWindowsToFront,
     resetPosition: resetMainWindowPosition,
     switchProfile: switchAccountProfile,
     activeProfile: store.get('activeProfile', 'default'),
+    alwaysOnTop,
+    isLocked: () => isPrivacyLocked,
     togglePrivacyLock: triggerPrivacyLock,
     checkForUpdates: () => checkForUpdates(false)
   });
 }
 
-app.on('second-instance', () => {
+app.on('second-instance', (_event, argv) => {
+  const deepLink = resolveSafeTeamsLaunchUrl(argv);
+  if (deepLink && mainWindow && !mainWindow.isDestroyed() && !isPrivacyLocked) {
+    mainWindow.loadURL(deepLink);
+  }
+  bringAllTeamuxWindowsToFront();
+});
+
+app.on('open-url', (event, rawUrl) => {
+  event.preventDefault();
+  const deepLink = resolveSafeTeamsLaunchUrl([rawUrl]);
+  if (deepLink && mainWindow && !mainWindow.isDestroyed() && !isPrivacyLocked) {
+    mainWindow.loadURL(deepLink);
+  }
   bringAllTeamuxWindowsToFront();
 });
 
 app.whenReady().then(async () => {
-  await createMainWindow();
+  const initialDeepLink = resolveSafeTeamsLaunchUrl(process.argv);
+  await createMainWindow(initialDeepLink);
   createTray(mainWindow, openSettingsDialog, bringAllTeamuxWindowsToFront, {
+    isLocked: () => isPrivacyLocked,
     togglePrivacyLock: triggerPrivacyLock,
     checkForUpdates: () => checkForUpdates(false)
   });
@@ -511,8 +690,9 @@ const handleTermination = () => {
 process.on('SIGINT', handleTermination);
 process.on('SIGTERM', handleTermination);
 
-// IPC: Unread badge update from preload (validated)
-ipcMain.on('unread-badge-update', (_event, rawCount) => {
+// IPC: Unread badge update from preload (sender & value validated)
+ipcMain.on('unread-badge-update', (event, rawCount) => {
+  if (!isAuthorizedTeamsSender(event)) return;
   const count = Number.isInteger(rawCount) && rawCount >= 0 ? Math.min(rawCount, 9999) : 0;
   if (store.get('enableUnreadBadges', true)) {
     if (app.setBadgeCount) {
@@ -533,22 +713,30 @@ function sanitizePopoutTarget(rawTarget) {
 }
 
 // IPC: Open or reuse a separate browse window (for Calendar/Teams/Chat during an active call)
-ipcMain.on('open-popout-view', (_event, rawTarget) => {
+ipcMain.on('open-popout-view', (event, rawTarget) => {
+  if (!isAuthorizedTeamsSender(event) || isPrivacyLocked) return;
   const target = sanitizePopoutTarget(rawTarget);
   pendingPopoutTarget = target;
 
+  const activeProfile = store.get('activeProfile', 'default');
+
   if (browsePopoutWindow && !browsePopoutWindow.isDestroyed()) {
-    if (browsePopoutWindow.isMinimized()) browsePopoutWindow.restore();
-    if (!browsePopoutWindow.isVisible()) browsePopoutWindow.show();
-    if (typeof browsePopoutWindow.moveTop === 'function') browsePopoutWindow.moveTop();
-    browsePopoutWindow.focus();
-    if (target) {
-      browsePopoutWindow.webContents.send('popout-navigate-target', target);
+    if (browsePopoutWindow._profileKey !== activeProfile) {
+      allActiveWindows.delete(browsePopoutWindow);
+      browsePopoutWindow.destroy();
+      browsePopoutWindow = null;
+    } else {
+      if (browsePopoutWindow.isMinimized()) browsePopoutWindow.restore();
+      if (!browsePopoutWindow.isVisible()) browsePopoutWindow.show();
+      if (typeof browsePopoutWindow.moveTop === 'function') browsePopoutWindow.moveTop();
+      browsePopoutWindow.focus();
+      if (target) {
+        browsePopoutWindow.webContents.send('popout-navigate-target', target);
+      }
+      return;
     }
-    return;
   }
 
-  const activeProfile = store.get('activeProfile', 'default');
   const partition = getProfilePartition(activeProfile);
   const targetSession = partition ? session.fromPartition(partition) : session.defaultSession;
   ensureSessionConfigured(targetSession);
@@ -578,6 +766,7 @@ ipcMain.on('open-popout-view', (_event, rawTarget) => {
   });
 
   browsePopoutWindow._isBrowsePopout = true;
+  browsePopoutWindow._profileKey = activeProfile;
   allActiveWindows.add(browsePopoutWindow);
   attachNavigationSecurity(browsePopoutWindow);
 
@@ -601,6 +790,7 @@ ipcMain.on('open-popout-view', (_event, rawTarget) => {
 });
 
 ipcMain.handle('get-window-role', (event) => {
+  if (!isAuthorizedTeamsSender(event)) return { isBrowsePopout: false, target: null };
   const win = BrowserWindow.fromWebContents(event.sender);
   const isBrowsePopout = Boolean(win && win._isBrowsePopout);
   return {
@@ -610,6 +800,7 @@ ipcMain.handle('get-window-role', (event) => {
 });
 
 ipcMain.on('popout-target-applied', (event) => {
+  if (!isAuthorizedTeamsSender(event)) return;
   const win = BrowserWindow.fromWebContents(event.sender);
   if (win && win._isBrowsePopout) {
     pendingPopoutTarget = null;
@@ -617,20 +808,24 @@ ipcMain.on('popout-target-applied', (event) => {
 });
 
 // IPC: Bring all windows to front
-ipcMain.on('bring-all-to-front', () => {
+ipcMain.on('bring-all-to-front', (event) => {
+  if (!isAuthorizedTeamsSender(event) || isPrivacyLocked) return;
   bringAllTeamuxWindowsToFront();
 });
 
 // IPC: Forward studio open request from child/calling frames to top frame safely
-ipcMain.on('show-studio-request', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('show-studio');
+ipcMain.on('show-studio-request', (event) => {
+  if (!isAuthorizedTeamsSender(event) || isPrivacyLocked) return;
+  const wc = event.sender;
+  if (wc && !wc.isDestroyed()) {
+    wc.send('show-studio');
   }
 });
 
 // IPC: Dynamic backgroundThrottling and cross-frame active call sync
 ipcMain.on('call-state-changed', (event, isActive) => {
-  const wc = event && event.sender;
+  if (!isAuthorizedTeamsSender(event)) return;
+  const wc = event.sender;
   if (!wc || wc.isDestroyed()) return;
 
   const wcId = wc.id;
@@ -658,35 +853,85 @@ ipcMain.on('call-state-changed', (event, isActive) => {
   wc.send('call-state-sync', hasActiveCall);
 });
 
+// IPC: Privacy Lock PIN verification in main process (never sends PIN to renderer)
+ipcMain.handle('verify-privacy-pin', (event, rawPin) => {
+  if (!isAuthorizedTeamsSender(event)) return { ok: false, retryAfterMs: 0 };
+
+  if (!isPrivacyLocked) return { ok: true };
+
+  if (!store.hasPrivacyPin()) {
+    setPrivacyLock(false);
+    return { ok: true };
+  }
+
+  const now = Date.now();
+  if (now < pinLockoutUntil) {
+    return { ok: false, retryAfterMs: pinLockoutUntil - now };
+  }
+
+  if (store.verifyPrivacyPin(rawPin)) {
+    failedPinAttempts = 0;
+    pinLockoutUntil = 0;
+    setPrivacyLock(false);
+    return { ok: true };
+  }
+
+  failedPinAttempts++;
+  const delayMs = failedPinAttempts >= 5 ? Math.min(30000, 1000 * Math.pow(2, failedPinAttempts - 5)) : 250;
+  pinLockoutUntil = now + delayMs;
+  return { ok: false, retryAfterMs: delayMs };
+});
+
+// IPC: Persist Studio, Theme & Network settings in SettingsStore cleanly
+ipcMain.handle('save-studio-settings', (event, partialStudio) => {
+  if (!isAuthorizedTeamsSender(event)) return null;
+  const updated = store.updateStudio(partialStudio);
+  allActiveWindows.forEach((win) => {
+    if (win && !win.isDestroyed() && win.webContents.id !== event.sender.id) {
+      win.webContents.send('studio-config-updated', updated);
+    }
+  });
+  return updated;
+});
+
 // IPC: Reset window position
-ipcMain.on('reset-window-position', () => {
+ipcMain.on('reset-window-position', (event) => {
+  if (!isAuthorizedTeamsSender(event) || isPrivacyLocked) return;
   resetMainWindowPosition();
 });
 
-// IPC: Runtime config for preload/page-hook
-ipcMain.handle('get-runtime-config', () => {
+// IPC: Runtime config for preload/page-hook (NEVER sends plaintext PIN or hash)
+ipcMain.handle('get-runtime-config', (event) => {
+  if (!isAuthorizedTeamsSender(event)) return null;
   return {
     lowHardwareMode: !!store.get('lowHardwareMode', false),
     adaptiveNetworkGuardian: store.get('adaptiveNetworkGuardian', true) !== false,
     bandwidthMode: store.get('bandwidthMode', 'auto'),
-    privacyPin: String(store.get('privacyPin', '') || ''),
+    hasPrivacyPin: store.hasPrivacyPin(),
+    isPrivacyLocked,
     loudRingAlert: !!store.get('loudRingAlert', false),
-    activeProfile: store.get('activeProfile', 'default')
+    activeProfile: store.get('activeProfile', 'default'),
+    studio: store.getStudio()
   };
 });
 
 // IPC: Check for updates from Settings
-ipcMain.handle('check-for-updates', () => {
+ipcMain.handle('check-for-updates', (event) => {
+  if (!isAuthorizedSettingsSender(event)) return false;
   checkForUpdates(false);
   return true;
 });
 
-// IPC: Settings management (validated)
-ipcMain.handle('get-settings', () => {
-  return store.getAll();
+// IPC: Settings management (validated, strips PIN hash, only accessible from settingsWindow)
+ipcMain.handle('get-settings', (event) => {
+  if (!isAuthorizedSettingsSender(event)) return null;
+  const safe = store.getSafeAll();
+  safe.appVersion = app.getVersion();
+  return safe;
 });
 
-ipcMain.handle('save-settings', async (_event, newSettings) => {
+ipcMain.handle('save-settings', async (event, newSettings) => {
+  if (!isAuthorizedSettingsSender(event)) return false;
   if (!newSettings || typeof newSettings !== 'object') return false;
 
   const oldUrl = store.get('teamsUrl');
@@ -704,38 +949,60 @@ ipcMain.handle('save-settings', async (_event, newSettings) => {
     hardwareAcceleration: Boolean(newSettings.hardwareAcceleration),
     lowHardwareMode: Boolean(newSettings.lowHardwareMode),
     forceWayland: Boolean(newSettings.forceWayland),
-    loudRingAlert: Boolean(newSettings.loudRingAlert),
-    privacyPin: typeof newSettings.privacyPin === 'string' && /^\d{4}$/.test(newSettings.privacyPin.trim())
-      ? newSettings.privacyPin.trim()
-      : ''
+    loudRingAlert: Boolean(newSettings.loudRingAlert)
   };
 
   store.setAll(sanitized);
+
+  if (newSettings.clearPrivacyPin === true) {
+    store.setPrivacyPin('');
+  } else if (typeof newSettings.privacyPin === 'string' && /^\d{4}$/.test(newSettings.privacyPin.trim())) {
+    store.setPrivacyPin(newSettings.privacyPin.trim());
+  }
 
   if (sanitized.activeProfile !== oldProfile) {
     await switchAccountProfile(sanitized.activeProfile);
     return true;
   }
 
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('config-updated', sanitized);
-    if (sanitized.teamsUrl !== oldUrl) {
-      mainWindow.loadURL(sanitized.teamsUrl);
+  const runtimeBroadcast = Object.assign({}, sanitized, {
+    hasPrivacyPin: store.hasPrivacyPin(),
+    isPrivacyLocked
+  });
+
+  allActiveWindows.forEach((win) => {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('config-updated', runtimeBroadcast);
     }
+  });
+
+  if (mainWindow && !mainWindow.isDestroyed() && sanitized.teamsUrl !== oldUrl) {
+    mainWindow.loadURL(sanitized.teamsUrl);
   }
   return true;
 });
 
-ipcMain.handle('clear-cache', async () => {
+ipcMain.handle('clear-cache', async (event) => {
+  if (!isAuthorizedSettingsSender(event)) return false;
+  if (browsePopoutWindow && !browsePopoutWindow.isDestroyed()) {
+    allActiveWindows.delete(browsePopoutWindow);
+    browsePopoutWindow.destroy();
+    browsePopoutWindow = null;
+    pendingPopoutTarget = null;
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
+    await mainWindow.webContents.session.clearCache();
     await mainWindow.webContents.session.clearStorageData();
     mainWindow.reload();
   }
   return true;
 });
 
-ipcMain.on('close-settings', () => {
+ipcMain.on('close-settings', (event) => {
+  if (!isAuthorizedSettingsSender(event)) return;
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.close();
   }
 });
+
+module.exports = { isFrameUrlAllowedForSubframe };

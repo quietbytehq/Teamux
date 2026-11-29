@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Teamux Settings</title>
   <link rel="stylesheet" href="settings.css">
@@ -9,7 +10,7 @@
 <body>
   <div class="settings-container">
     <header class="settings-header">
-      <h2>Teamux v2.0.0 Preferences</h2>
+      <h2 id="settings-title">Teamux Preferences</h2>
       <p>Configure account profiles, bandwidth guardian, low-hardware mode, and security</p>
     </header>
 
@@ -84,7 +85,14 @@
         <h3>Privacy, Alerts &amp; System Tray</h3>
         <div class="form-group" style="margin-bottom: 10px;">
           <label for="privacyPin">Privacy Lock 4-Digit PIN (Optional, for Ctrl+L):</label>
-          <input type="password" id="privacyPin" class="input" maxlength="4" placeholder="Leave blank for instant unlock" style="width: 220px;">
+          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+            <input type="password" id="privacyPin" class="input" maxlength="4" placeholder="Enter 4-digit PIN (optional)" style="width: 240px;">
+            <label id="clearPinLabel" style="display:none; font-size:12px; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="clearPrivacyPin">
+              <span>Remove saved PIN</span>
+            </label>
+          </div>
+          <span id="privacyPinHint" class="field-hint">Stored securely using scrypt hashing (never readable as plaintext).</span>
         </div>
         <div class="checkbox-group">
           <label>

@@ -1,5 +1,6 @@
 // src/ui/settings/settings.js
 
+const settingsTitle = document.getElementById('settings-title');
 const activeProfile = document.getElementById('activeProfile');
 const teamsUrl = document.getElementById('teamsUrl');
 const closeToTray = document.getElementById('closeToTray');
@@ -12,6 +13,9 @@ const lowHardwareMode = document.getElementById('lowHardwareMode');
 const hardwareAcceleration = document.getElementById('hardwareAcceleration');
 const forceWayland = document.getElementById('forceWayland');
 const privacyPin = document.getElementById('privacyPin');
+const clearPrivacyPin = document.getElementById('clearPrivacyPin');
+const clearPinLabel = document.getElementById('clearPinLabel');
+const privacyPinHint = document.getElementById('privacyPinHint');
 const loudRingAlert = document.getElementById('loudRingAlert');
 
 const btnSave = document.getElementById('btnSave');
@@ -23,6 +27,11 @@ const statusMsg = document.getElementById('status-msg');
 async function loadCurrentSettings() {
   if (!window.settingsAPI) return;
   const config = await window.settingsAPI.getSettings();
+  if (!config) return;
+
+  if (settingsTitle && config.appVersion) {
+    settingsTitle.textContent = `Teamux v${config.appVersion} Preferences`;
+  }
 
   activeProfile.value = config.activeProfile || 'default';
   teamsUrl.value = config.teamsUrl || 'https://teams.cloud.microsoft/';
@@ -35,8 +44,17 @@ async function loadCurrentSettings() {
   lowHardwareMode.checked = !!config.lowHardwareMode;
   hardwareAcceleration.checked = !!config.hardwareAcceleration;
   forceWayland.checked = !!config.forceWayland;
-  privacyPin.value = config.privacyPin || '';
   loudRingAlert.checked = !!config.loudRingAlert;
+
+  privacyPin.value = '';
+  if (config.hasPrivacyPin) {
+    privacyPin.placeholder = 'PIN is set (enter new 4 digits to change)';
+    if (clearPinLabel) clearPinLabel.style.display = 'inline-flex';
+    if (privacyPinHint) privacyPinHint.textContent = 'A 4-digit PIN hash is saved. Leave blank to keep it, or check "Remove saved PIN".';
+  } else {
+    privacyPin.placeholder = 'Enter 4-digit PIN (optional)';
+    if (clearPinLabel) clearPinLabel.style.display = 'none';
+  }
 }
 
 btnSave.addEventListener('click', async () => {
@@ -61,6 +79,7 @@ btnSave.addEventListener('click', async () => {
     hardwareAcceleration: hardwareAcceleration.checked,
     forceWayland: forceWayland.checked,
     privacyPin: pinVal,
+    clearPrivacyPin: Boolean(clearPrivacyPin && clearPrivacyPin.checked && !pinVal),
     loudRingAlert: loudRingAlert.checked
   };
 

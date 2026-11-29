@@ -75,6 +75,7 @@ function updateContextMenu(mainWindow, openSettings, bringAllToFront) {
       label: 'Reload App',
       accelerator: 'CmdOrCtrl+R',
       click: () => {
+        if (typeof trayActions.isLocked === 'function' && trayActions.isLocked()) return;
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.reload();
         }
@@ -83,6 +84,7 @@ function updateContextMenu(mainWindow, openSettings, bringAllToFront) {
     {
       label: 'Settings & Preferences',
       click: () => {
+        if (typeof trayActions.isLocked === 'function' && trayActions.isLocked()) return;
         if (typeof openSettings === 'function') {
           openSettings();
         }
