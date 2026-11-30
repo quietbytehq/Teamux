@@ -1,5 +1,5 @@
 // src/main/index.js
-// Main process entry point for Teamux v2.2.0
+// Main process entry point for Teamux v2.2.1
 
 const { app, BrowserWindow, session, ipcMain, shell, screen, dialog } = require('electron');
 const path = require('path');
@@ -136,32 +136,48 @@ function sanitizeWindowBounds(bounds) {
   const defaultWidth = 1280;
   const defaultHeight = 820;
 
-  if (!bounds || typeof bounds.width !== 'number' || typeof bounds.height !== 'number') {
+  if (!bounds || !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) {
+    const width = Math.round(Math.min(defaultWidth, workArea.width));
+    const height = Math.round(Math.min(defaultHeight, workArea.height));
     return {
-      width: Math.min(defaultWidth, workArea.width),
-      height: Math.min(defaultHeight, workArea.height),
-      x: workArea.x + Math.max(0, Math.round((workArea.width - defaultWidth) / 2)),
-      y: workArea.y + Math.max(0, Math.round((workArea.height - defaultHeight) / 2))
+      width,
+      height,
+      x: Math.round(workArea.x + Math.max(0, (workArea.width - width) / 2)),
+      y: Math.round(workArea.y + Math.max(0, (workArea.height - height) / 2))
     };
   }
 
-  const targetDisplay = screen.getDisplayMatching(bounds) || primaryDisplay;
-  const area = targetDisplay.workArea;
+  // screen.getDisplayMatching strictly requires a full { x, y, width, height } integer Rectangle;
+  // defaults.windowBounds omits x/y on first run, so normalize before calling it.
+  const rectForDisplay = {
+    x: Number.isFinite(bounds.x) ? Math.round(bounds.x) : Math.round(workArea.x),
+    y: Number.isFinite(bounds.y) ? Math.round(bounds.y) : Math.round(workArea.y),
+    width: Math.max(1, Math.round(bounds.width)),
+    height: Math.max(1, Math.round(bounds.height))
+  };
 
-  const width = Math.max(800, Math.min(bounds.width, area.width));
-  const height = Math.max(560, Math.min(bounds.height, area.height));
+  let targetDisplay = primaryDisplay;
+  try {
+    targetDisplay = screen.getDisplayMatching(rectForDisplay) || primaryDisplay;
+  } catch (_) {}
+  const area = (targetDisplay && targetDisplay.workArea) || workArea;
 
-  let x = bounds.x;
-  let y = bounds.y;
+  const minW = Math.min(800, area.width);
+  const minH = Math.min(560, area.height);
+  const width = Math.round(Math.max(minW, Math.min(rectForDisplay.width, area.width)));
+  const height = Math.round(Math.max(minH, Math.min(rectForDisplay.height, area.height)));
 
-  if (typeof x !== 'number' || x < area.x || x + 300 > area.x + area.width) {
-    x = area.x + Math.max(0, Math.round((area.width - width) / 2));
+  let x = Number.isFinite(bounds.x) ? Math.round(bounds.x) : NaN;
+  let y = Number.isFinite(bounds.y) ? Math.round(bounds.y) : NaN;
+
+  if (!Number.isFinite(x) || x < area.x || x + 300 > area.x + area.width) {
+    x = Math.round(area.x + Math.max(0, (area.width - width) / 2));
   }
-  if (typeof y !== 'number' || y < area.y || y + 60 > area.y + area.height) {
-    y = area.y + Math.max(0, Math.round((area.height - height) / 2));
+  if (!Number.isFinite(y) || y < area.y || y + 60 > area.y + area.height) {
+    y = Math.round(area.y + Math.max(0, (area.height - height) / 2));
   }
 
-  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  return { x, y, width, height };
 }
 
 function bringAllTeamuxWindowsToFront() {
@@ -617,7 +633,15 @@ function rebuildAppMenus() {
 
 app.on('second-instance', (_event, argv) => {
   const deepLink = resolveSafeTeamsLaunchUrl(argv);
-  if (deepLink && mainWindow && !mainWindow.isDestroyed() && !isPrivacyLocked) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (app.isReady()) {
+      createMainWindow(deepLink).catch((err) => {
+        console.error('[Teamux] Failed to recreate window on second-instance:', err);
+      });
+    }
+    return;
+  }
+  if (deepLink && !isPrivacyLocked) {
     mainWindow.loadURL(deepLink);
   }
   bringAllTeamuxWindowsToFront();
@@ -633,22 +657,32 @@ app.on('open-url', (event, rawUrl) => {
 });
 
 app.whenReady().then(async () => {
-  const initialDeepLink = resolveSafeTeamsLaunchUrl(process.argv);
-  await createMainWindow(initialDeepLink);
-  createTray(mainWindow, openSettingsDialog, bringAllTeamuxWindowsToFront, {
-    isLocked: () => isPrivacyLocked,
-    togglePrivacyLock: triggerPrivacyLock,
-    checkForUpdates: () => checkForUpdates(false)
-  });
-  rebuildAppMenus();
+  try {
+    const initialDeepLink = resolveSafeTeamsLaunchUrl(process.argv);
+    await createMainWindow(initialDeepLink);
+    createTray(mainWindow, openSettingsDialog, bringAllTeamuxWindowsToFront, {
+      isLocked: () => isPrivacyLocked,
+      togglePrivacyLock: triggerPrivacyLock,
+      checkForUpdates: () => checkForUpdates(false)
+    });
+    rebuildAppMenus();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
-    } else {
-      bringAllTeamuxWindowsToFront();
-    }
-  });
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow().catch((err) => {
+          console.error('[Teamux] Failed to recreate window on activate:', err);
+        });
+      } else {
+        bringAllTeamuxWindowsToFront();
+      }
+    });
+  } catch (err) {
+    console.error('[Teamux] Fatal startup error:', err);
+    try {
+      dialog.showErrorBox('Teamux Startup Error', `Teamux failed to start:\n\n${err && err.message ? err.message : String(err)}`);
+    } catch (_) {}
+    app.exit(1);
+  }
 });
 
 let quitTimeout = null;

@@ -1,7 +1,7 @@
 // src/main/tray.js
 // Cross-platform System Tray integration for Teamux (Linux & Windows)
 
-const { Tray, Menu, app } = require('electron');
+const { Tray, Menu, nativeImage, app } = require('electron');
 const path = require('path');
 
 let tray = null;
@@ -13,8 +13,15 @@ function createTray(mainWindow, openSettings, bringAllToFront, actions = {}) {
   const assetsDir = path.join(__dirname, '../../assets');
   const iconPath = path.join(assetsDir, 'tray-idle.png');
 
-  tray = new Tray(iconPath);
-  tray.setToolTip('Teamux - Microsoft Teams');
+  try {
+    const icon = nativeImage.createFromPath(iconPath);
+    tray = new Tray(icon.isEmpty() ? iconPath : icon);
+    tray.setToolTip('Teamux - Microsoft Teams');
+  } catch (err) {
+    console.error('[Teamux Tray] Failed to initialize system tray:', err && err.message ? err.message : err);
+    tray = null;
+    return null;
+  }
 
   updateContextMenu(mainWindow, openSettings, bringAllToFront);
 
@@ -118,7 +125,11 @@ function setTrayUnreadCount(count, mainWindow, openSettings, bringAllToFront) {
 
   const assetsDir = path.join(__dirname, '../../assets');
   const iconName = count > 0 ? 'tray-unread.png' : 'tray-idle.png';
-  tray.setImage(path.join(assetsDir, iconName));
+  const iconPath = path.join(assetsDir, iconName);
+  try {
+    const icon = nativeImage.createFromPath(iconPath);
+    tray.setImage(icon.isEmpty() ? iconPath : icon);
+  } catch (_) {}
 
   const tip = count > 0
     ? `Teamux - ${count} unread notification${count > 1 ? 's' : ''}`

@@ -40,19 +40,33 @@ jobs:
         run: |
           $exe = "dist\win-unpacked\Teamux.exe"
           if (-not (Test-Path $exe)) { throw "Teamux.exe not found!" }
-          $proc = Start-Process -FilePath $exe -ArgumentList "--no-sandbox" -PassThru -RedirectStandardOutput "win-stdout.log" -RedirectStandardError "win-stderr.log"
-          Start-Sleep -Seconds 6
-          $alive = -not $proc.HasExited
-          Write-Host "Process alive after 6s: $alive"
-          if (-not $alive) {
-            Write-Host "ExitCode: $($proc.ExitCode)"
-            if (Test-Path "win-stdout.log") { Get-Content "win-stdout.log" }
-            if (Test-Path "win-stderr.log") { Get-Content "win-stderr.log" }
-            throw "Teamux.exe exited prematurely!"
+          $env:APPDATA = Join-Path $PWD "tmp-win-appdata"
+          $env:LOCALAPPDATA = Join-Path $PWD "tmp-win-localappdata"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+          $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput "win-stdout.log" -RedirectStandardError "win-stderr.log"
+          $hasWindow = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 500
+            $proc.Refresh()
+            if ($proc.HasExited) { break }
+            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+              $hasWindow = $true
+              break
+            }
           }
+          $alive = -not $proc.HasExited
+          Write-Host "Process alive: $alive, MainWindowHandle visible: $hasWindow, Title: $($proc.MainWindowTitle)"
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-          if (Test-Path "win-stdout.log") { Write-Host "--- STDOUT ---"; Get-Content "win-stdout.log" }
-          if (Test-Path "win-stderr.log") { Write-Host "--- STDERR ---"; Get-Content "win-stderr.log" }
+          $stdout = if (Test-Path "win-stdout.log") { Get-Content "win-stdout.log" -Raw } else { "" }
+          $stderr = if (Test-Path "win-stderr.log") { Get-Content "win-stderr.log" -Raw } else { "" }
+          Write-Host "--- STDOUT ---`n$stdout"
+          Write-Host "--- STDERR ---`n$stderr"
+          if (-not $alive) { throw "Teamux.exe exited prematurely (ExitCode=$($proc.ExitCode))!" }
+          if (-not $hasWindow) { throw "Teamux.exe started but never opened a visible window (MainWindowHandle == 0)!" }
+          if ($stderr -match "UnhandledPromiseRejection|TypeError:|Fatal startup error") {
+            throw "Teamux.exe logged fatal runtime errors to stderr!"
+          }
+          Remove-Item -Recurse -Force $env:APPDATA, $env:LOCALAPPDATA -ErrorAction SilentlyContinue
           Write-Host "Windows smoke test PASSED!"
 
       - name: List built Windows artifacts
