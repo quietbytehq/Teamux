@@ -42,7 +42,7 @@
 
 ## 📦 Downloads & Installation (v2.2.1)
 
-Download binaries and the **Picture-Based PDF User Guide** from [Releases](https://github.com/quietbytehq/teamux/releases) or install via Snapcraft:
+Download binaries from [Releases](https://github.com/quietbytehq/teamux/releases) or install via Snapcraft. The PDF user guides live in this repo under `docs/` (see **Documentation** below) — note the current v2.2.x releases do not bundle a guide PDF.
 
 ### 🐧 Linux
 * **Snapcraft (Ubuntu / Fedora / Debian / Arch):**
@@ -65,6 +65,13 @@ Download binaries and the **Picture-Based PDF User Guide** from [Releases](https
 * **Standalone Zip:** Extract [`teamux-v2.2.1-windows-x64.zip`](https://github.com/quietbytehq/teamux/releases/download/v2.2.1/teamux-v2.2.1-windows-x64.zip) and run `Teamux.exe`.
 
 ---
+
+## 📖 Documentation
+
+- **User guide (v2.0.0):** [docs/Teamux_User_Guide_v2.0.0.pdf](docs/Teamux_User_Guide_v2.0.0.pdf)
+- **Visual user guide (v1.0.0):** [docs/Teamux_Visual_User_Guide_v1.0.0.pdf](docs/Teamux_Visual_User_Guide_v1.0.0.pdf)
+- **User guide (v1.0.0):** [docs/Teamux_User_Guide_v1.0.0.pdf](docs/Teamux_User_Guide_v1.0.0.pdf)
+- **Admin guide (v1.0.0):** [docs/Teamux_Admin_Guide_v1.0.0.pdf](docs/Teamux_Admin_Guide_v1.0.0.pdf)
 
 ## 🛠️ Building from Source
 ```bash
