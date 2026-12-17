@@ -74,7 +74,7 @@ jobs:
         run: Get-ChildItem dist\*.msi, dist\*.exe, dist\*.zip | Select-Object Name, Length
 
       - name: Archive build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-installers
           path: |
