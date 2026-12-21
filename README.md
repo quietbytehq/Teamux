@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-v2.2.1-indigo.svg" alt="Version v2.2.1"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-v2.2.2-indigo.svg" alt="Version v2.2.2"></a>
   <a href="https://snapcraft.io/teamux"><img src="https://img.shields.io/badge/snapcraft-teamux-orange.svg" alt="Snapcraft"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20x64-lightgrey.svg" alt="Supported Platforms"></a>
 </p>
@@ -19,9 +19,14 @@
 
 ---
 
-## ✨ What's New in v2.2.1
+## ✨ What's New in v2.2.2
 
-- 🪟 **Windows & Fresh Install Startup Fix:**
+- 🛡️ **Hardening for Meeting Pop-Outs & Connectivity (Issue #1 Hardening):**
+  - Hardened `about:blank` initial pop-out creation and recursive child-window navigation/fail-load handling, added `data:` subframe support, and expanded trusted Microsoft CDN/SSO/Skype host coverage (`office.net`, `msecnd.net`, `microsoftazuread-sso.com`, `msftidentity.com`, `skype.com`).
+  - Derived Chromium User-Agent, `Sec-CH-UA` headers, and JS-visible `navigator.userAgentData` dynamically from the active Electron runtime.
+  - Added an interactive offline/TLS connection error & retry screen when a main-frame Teams load fails instead of showing a silent dark window.
+  - Added built-in `npm run lint` and `npm test` regression checks.
+- 🪟 **Windows & Fresh Install Startup Fix (v2.2.1):**
   - Fixed `sanitizeWindowBounds()` crashing with `TypeError` when `windowBounds` lacked `x`/`y` coordinates on a fresh install, which prevented the main window and tray from appearing on first launch. Added startup error recovery and stricter Windows CI launch verification without `--no-sandbox`.
 - 🔒 **Hardened Security & Main-Process Privacy Lock:**
   - `scrypt`-hashed 4-digit Privacy PIN (mode `0600` config), zero plaintext PIN in renderer, multi-window locking, reload/DevTools lock guards, strict origin-scoped media/display permissions (`teams.*` only), subframe navigation & `<webview>` blocking, `msteams://` deep links, and CSP-protected Settings/Picker UI.
@@ -40,7 +45,7 @@
 
 ---
 
-## 📦 Downloads & Installation (v2.2.1)
+## 📦 Downloads & Installation (v2.2.2)
 
 Download binaries from [Releases](https://github.com/quietbytehq/teamux/releases) or install via Snapcraft. The PDF user guides live in this repo under `docs/` (see **Documentation** below) — note the current v2.2.x releases do not bundle a guide PDF.
 
@@ -51,18 +56,18 @@ Download binaries from [Releases](https://github.com/quietbytehq/teamux/releases
   ```
 * **Universal AppImage:**
   ```bash
-  chmod +x teamux-v2.2.1-linux-x86_64.AppImage
-  ./teamux-v2.2.1-linux-x86_64.AppImage
+  chmod +x teamux-v2.2.2-linux-x86_64.AppImage
+  ./teamux-v2.2.2-linux-x86_64.AppImage
   ```
-* **Ubuntu / Debian (`.deb`):** `sudo apt install ./teamux-v2.2.1-linux-amd64.deb`
-* **Arch Linux (`.pacman`):** `sudo pacman -U teamux-v2.2.1-linux-x64.pacman`
-* **Portable Tarball (`.tar.gz`):** `tar -xvf teamux-v2.2.1-linux-x64.tar.gz`
+* **Ubuntu / Debian (`.deb`):** `sudo apt install ./teamux-v2.2.2-linux-amd64.deb`
+* **Arch Linux (`.pacman`):** `sudo pacman -U teamux-v2.2.2-linux-x64.pacman`
+* **Portable Tarball (`.tar.gz`):** `tar -xvf teamux-v2.2.2-linux-x64.tar.gz`
 
 ### 🪟 Windows
-* **MSI Installer (Enterprise / Intune / GPO):** Download [`teamux-v2.2.1-windows-x64.msi`](https://github.com/quietbytehq/teamux/releases/download/v2.2.1/teamux-v2.2.1-windows-x64.msi)
-* **Setup Installer (`.exe`):** Download [`teamux-v2.2.1-windows-setup-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.1/teamux-v2.2.1-windows-setup-x64.exe)
-* **Portable Executable:** Download and double-click [`teamux-v2.2.1-windows-portable-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.1/teamux-v2.2.1-windows-portable-x64.exe) (no installation or admin rights required).
-* **Standalone Zip:** Extract [`teamux-v2.2.1-windows-x64.zip`](https://github.com/quietbytehq/teamux/releases/download/v2.2.1/teamux-v2.2.1-windows-x64.zip) and run `Teamux.exe`.
+* **MSI Installer (Enterprise / Intune / GPO):** Download [`teamux-v2.2.2-windows-x64.msi`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-x64.msi)
+* **Setup Installer (`.exe`):** Download [`teamux-v2.2.2-windows-setup-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-setup-x64.exe)
+* **Portable Executable:** Download and double-click [`teamux-v2.2.2-windows-portable-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-portable-x64.exe) (no installation or admin rights required).
+* **Standalone Zip:** Extract [`teamux-v2.2.2-windows-x64.zip`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-x64.zip) and run `Teamux.exe`.
 
 ---
 

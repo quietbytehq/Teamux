@@ -66,6 +66,78 @@ function initTeamuxPageHook() {
   if (window.__teamuxInitialized) return;
   window.__teamuxInitialized = true;
 
+  // Align JS navigator.userAgentData brands/versions/platform with HTTP Sec-CH-UA headers
+  try {
+    const uaMatch = typeof navigator !== 'undefined' && navigator.userAgent
+      ? navigator.userAgent.match(/Chrome\/((\d+)\.[^\s]+)/)
+      : null;
+    if (uaMatch && typeof Navigator !== 'undefined' && Navigator.prototype) {
+      const uaFullVersion = uaMatch[1];
+      const uaMajor = uaMatch[2];
+      const platformName = /Windows/i.test(navigator.userAgent) ? 'Windows' : 'Linux';
+      const origDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgentData');
+      const origUAData = origDesc && origDesc.get ? origDesc.get.call(navigator) : navigator.userAgentData;
+      const baseProto = origUAData ? Object.getPrototypeOf(origUAData) : Object.prototype;
+
+      const brands = Object.freeze([
+        Object.freeze({ brand: 'Chromium', version: uaMajor }),
+        Object.freeze({ brand: 'Google Chrome', version: uaMajor }),
+        Object.freeze({ brand: 'Not_A Brand', version: '24' })
+      ]);
+      const fullVersionList = Object.freeze([
+        Object.freeze({ brand: 'Chromium', version: uaFullVersion }),
+        Object.freeze({ brand: 'Google Chrome', version: uaFullVersion }),
+        Object.freeze({ brand: 'Not_A Brand', version: '24.0.0.0' })
+      ]);
+
+      const syncedUAData = Object.create(baseProto);
+      Object.defineProperties(syncedUAData, {
+        brands: { configurable: true, enumerable: true, get() { return brands; } },
+        mobile: { configurable: true, enumerable: true, get() { return false; } },
+        platform: { configurable: true, enumerable: true, get() { return platformName; } },
+        toJSON: {
+          configurable: true,
+          value() {
+            return {
+              brands: brands.map((b) => ({ brand: b.brand, version: b.version })),
+              mobile: false,
+              platform: platformName
+            };
+          }
+        },
+        getHighEntropyValues: {
+          configurable: true,
+          async value(hints) {
+            let base = {};
+            if (origUAData && typeof origUAData.getHighEntropyValues === 'function') {
+              try {
+                base = await origUAData.getHighEntropyValues(hints);
+              } catch (_) {}
+            }
+            const out = Object.assign({}, base, {
+              brands: brands.map((b) => ({ brand: b.brand, version: b.version })),
+              mobile: false,
+              platform: platformName
+            });
+            if (Array.isArray(hints) && hints.includes('fullVersionList')) {
+              out.fullVersionList = fullVersionList.map((b) => ({ brand: b.brand, version: b.version }));
+            }
+            if (Array.isArray(hints) && hints.includes('uaFullVersion')) {
+              out.uaFullVersion = uaFullVersion;
+            }
+            return out;
+          }
+        }
+      });
+
+      Object.defineProperty(Navigator.prototype, 'userAgentData', {
+        configurable: true,
+        enumerable: true,
+        get() { return syncedUAData; }
+      });
+    }
+  } catch (_) {}
+
   const isTopFrame = (() => {
     try { return window.top === window.self; } catch (_) { return false; }
   })();

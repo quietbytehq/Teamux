@@ -8,6 +8,7 @@ const { SettingsStore } = require('./store');
 const { configureAppFlags } = require('./flags');
 const { setupUserAgent } = require('./user-agent');
 const { setupMediaHandlers, isTrustedOrigin } = require('./media-handler');
+const { isFrameUrlAllowedForSubframe } = require('./security-policy');
 const { createTray, setTrayUnreadCount } = require('./tray');
 const { buildAppMenu } = require('./menu');
 
@@ -407,8 +408,27 @@ function attachNavigationSecurity(win) {
   });
 }
 
-function isFrameUrlAllowedForSubframe(url) {
-  return url === 'about:blank' || url.startsWith('blob:') || url.startsWith('data:') || isTrustedOrigin(url);
+const LOAD_ERROR_PAGE_PATH = path.join(__dirname, '../ui/error/load-error.html');
+
+function attachLoadErrorRecovery(win, fallbackUrl = 'https://teams.cloud.microsoft/') {
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3 || isPrivacyLocked) return;
+    if (typeof validatedURL === 'string' && validatedURL.startsWith('file://')) return;
+    console.error(`[Teamux] Main frame failed to load (${errorCode}: ${errorDescription}): ${validatedURL}`);
+    if (win.isDestroyed()) return;
+    const safeRetryUrl = isTrustedOrigin(validatedURL)
+      ? validatedURL
+      : (isTrustedOrigin(fallbackUrl) ? fallbackUrl : 'https://teams.cloud.microsoft/');
+    win.loadFile(LOAD_ERROR_PAGE_PATH, {
+      query: {
+        url: safeRetryUrl,
+        code: String(errorCode),
+        desc: String(errorDescription || 'Network connection failed')
+      }
+    }).catch((err) => {
+      console.error('[Teamux] Failed to load recovery page:', err);
+    });
+  });
 }
 
 function registerChildWindow(childWindow, iconPath) {
@@ -416,15 +436,10 @@ function registerChildWindow(childWindow, iconPath) {
   childWindow.setMinimumSize(640, 480);
   allActiveWindows.add(childWindow);
   attachNavigationSecurity(childWindow);
+  attachLoadErrorRecovery(childWindow);
 
   childWindow.webContents.on('did-create-window', (nestedChild) => {
     registerChildWindow(nestedChild, iconPath);
-  });
-
-  childWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-    if (isMainFrame && errorCode !== -3) {
-      console.error(`[Teamux] Child window failed to load (${errorCode}: ${errorDescription}): ${validatedURL}`);
-    }
   });
 
   childWindow.on('closed', () => {
@@ -556,6 +571,7 @@ async function createMainWindow(initialDeepLinkUrl = null) {
 
   const teamsUrl = initialDeepLinkUrl || store.get('teamsUrl', 'https://teams.cloud.microsoft/');
   const safeTeamsUrl = isTrustedOrigin(teamsUrl) ? teamsUrl : 'https://teams.cloud.microsoft/';
+  attachLoadErrorRecovery(mainWindow, safeTeamsUrl);
   console.log(`[Teamux] Loading Microsoft Teams (${activeProfile}) from: ${safeTeamsUrl}`);
   mainWindow.loadURL(safeTeamsUrl);
 
@@ -820,6 +836,7 @@ ipcMain.on('open-popout-view', (event, rawTarget) => {
   browsePopoutWindow._profileKey = activeProfile;
   allActiveWindows.add(browsePopoutWindow);
   attachNavigationSecurity(browsePopoutWindow);
+  attachLoadErrorRecovery(browsePopoutWindow, safeTeamsUrl);
 
   browsePopoutWindow.webContents.on('did-create-window', (childWindow) => {
     registerChildWindow(childWindow, iconPath);

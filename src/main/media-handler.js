@@ -4,63 +4,17 @@
 
 const { BrowserWindow, desktopCapturer, ipcMain } = require('electron');
 const path = require('path');
+const {
+  TRUSTED_HOST_REGEX,
+  MEDIA_TRUSTED_HOST_REGEX,
+  isTrustedOrigin,
+  isMediaPermissionOrigin,
+  checkPermissionAllowed
+} = require('./security-policy');
 
 let activePickerWindow = null;
 let activePickerCallback = null;
 let pickerIpcRegistered = false;
-
-const TRUSTED_HOST_REGEX = /(^|\.)(teams\.cloud\.microsoft|teams\.microsoft\.com|cloud\.microsoft|teams\.live\.com|microsoft\.com|microsoftonline\.com|live\.com|office\.com|office365\.com|office\.net|sharepoint\.com|skype\.com|msftauth\.net|msecnd\.net|microsoftazuread-sso\.com|msftidentity\.com)$/i;
-const MEDIA_TRUSTED_HOST_REGEX = /(^|\.)(teams\.cloud\.microsoft|teams\.microsoft\.com|teams\.live\.com)$/i;
-
-const ALLOWED_MEDIA_PERMISSIONS = new Set([
-  'media',
-  'mediaKeySystem',
-  'notifications',
-  'display-capture',
-  'fullscreen',
-  'clipboard-sanitized-write',
-  'clipboard-read',
-  'speaker-selection',
-  'pointerLock',
-  'idle-detection'
-]);
-
-const BASIC_SAFE_PERMISSIONS = new Set([
-  'fullscreen',
-  'clipboard-sanitized-write'
-]);
-
-function isTrustedOrigin(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    return TRUSTED_HOST_REGEX.test(parsed.hostname);
-  } catch (_) {
-    return false;
-  }
-}
-
-function isMediaPermissionOrigin(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    return MEDIA_TRUSTED_HOST_REGEX.test(parsed.hostname);
-  } catch (_) {
-    return false;
-  }
-}
-
-function checkPermissionAllowed(permission, originUrl) {
-  if (ALLOWED_MEDIA_PERMISSIONS.has(permission) && isMediaPermissionOrigin(originUrl)) {
-    return true;
-  }
-  if (BASIC_SAFE_PERMISSIONS.has(permission) && isTrustedOrigin(originUrl)) {
-    return true;
-  }
-  return false;
-}
 
 function setupMediaHandlers(targetSession, getMainWindow) {
   // 1. Scoped permission handler: camera/mic/display/clipboard restricted strictly to Teams origins
