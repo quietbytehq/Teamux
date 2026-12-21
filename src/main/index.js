@@ -8,9 +8,10 @@ const { SettingsStore } = require('./store');
 const { configureAppFlags } = require('./flags');
 const { setupUserAgent } = require('./user-agent');
 const { setupMediaHandlers, isTrustedOrigin } = require('./media-handler');
-const { isFrameUrlAllowedForSubframe } = require('./security-policy');
+const { isFrameUrlAllowedForSubframe, isTeamsAppOrigin } = require('./security-policy');
 const { createTray, setTrayUnreadCount } = require('./tray');
 const { buildAppMenu } = require('./menu');
+const { createCanaryLogger } = require('./canary');
 
 // 1. Single Instance Lock
 const gotTheLock = app.requestSingleInstanceLock();
@@ -80,9 +81,9 @@ function resolveSafeTeamsLaunchUrl(argv) {
           const cleanPath = rest.replace(/^\/+/, '');
           candidate = `https://teams.cloud.microsoft/${cleanPath}`;
         }
-        if (isTrustedOrigin(candidate)) return candidate;
+        if (isTeamsAppOrigin(candidate)) return candidate;
       } catch (_) {}
-    } else if (/^https:\/\//i.test(trimmed) && isTrustedOrigin(trimmed)) {
+    } else if (/^https:\/\//i.test(trimmed) && isTeamsAppOrigin(trimmed)) {
       return trimmed;
     }
   }
@@ -570,7 +571,7 @@ async function createMainWindow(initialDeepLinkUrl = null) {
   });
 
   const teamsUrl = initialDeepLinkUrl || store.get('teamsUrl', 'https://teams.cloud.microsoft/');
-  const safeTeamsUrl = isTrustedOrigin(teamsUrl) ? teamsUrl : 'https://teams.cloud.microsoft/';
+  const safeTeamsUrl = isTeamsAppOrigin(teamsUrl) ? teamsUrl : 'https://teams.cloud.microsoft/';
   attachLoadErrorRecovery(mainWindow, safeTeamsUrl);
   console.log(`[Teamux] Loading Microsoft Teams (${activeProfile}) from: ${safeTeamsUrl}`);
   mainWindow.loadURL(safeTeamsUrl);
@@ -757,6 +758,13 @@ const handleTermination = () => {
 process.on('SIGINT', handleTermination);
 process.on('SIGTERM', handleTermination);
 
+// IPC: Selector canary from the Teams preload (sender validated, known ids only, logged once per session)
+const reportSelectorCanary = createCanaryLogger();
+ipcMain.on('selector-canary', (event, featureId) => {
+  if (!isAuthorizedTeamsSender(event)) return;
+  reportSelectorCanary(featureId);
+});
+
 // IPC: Unread badge update from preload (sender & value validated)
 ipcMain.on('unread-badge-update', (event, rawCount) => {
   if (!isAuthorizedTeamsSender(event)) return;
@@ -810,7 +818,7 @@ ipcMain.on('open-popout-view', (event, rawTarget) => {
 
   const iconPath = path.join(__dirname, '../../assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
   const teamsUrl = store.get('teamsUrl', 'https://teams.cloud.microsoft/');
-  const safeTeamsUrl = isTrustedOrigin(teamsUrl) ? teamsUrl : 'https://teams.cloud.microsoft/';
+  const safeTeamsUrl = isTeamsAppOrigin(teamsUrl) ? teamsUrl : 'https://teams.cloud.microsoft/';
 
   browsePopoutWindow = new BrowserWindow({
     title: target && target.label ? `Teamux - ${target.label}` : 'Teamux - Calendar & Teams',
@@ -1002,7 +1010,7 @@ ipcMain.handle('save-settings', async (event, newSettings) => {
   const oldProfile = store.get('activeProfile', 'default');
 
   const sanitized = {
-    teamsUrl: isTrustedOrigin(newSettings.teamsUrl) ? newSettings.teamsUrl : oldUrl,
+    teamsUrl: isTeamsAppOrigin(newSettings.teamsUrl) ? newSettings.teamsUrl : oldUrl,
     activeProfile: ALLOWED_PROFILES.has(newSettings.activeProfile) ? newSettings.activeProfile : oldProfile,
     closeToTray: Boolean(newSettings.closeToTray),
     minimizeToTray: Boolean(newSettings.minimizeToTray),

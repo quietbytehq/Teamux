@@ -37,6 +37,12 @@ if (IS_TEAMS_ALLOWED_HOST) {
     getWindowRole: () => ipcRenderer.invoke('get-window-role'),
     markPopoutTargetApplied: () => ipcRenderer.send('popout-target-applied'),
     requestShowStudio: () => ipcRenderer.send('show-studio-request'),
+    // Selector canary: report (by short id only) that a Teams DOM hook stopped matching. Logged locally, never sent anywhere.
+    reportSelectorCanary: (featureId) => {
+      if (typeof featureId === 'string' && /^[a-z0-9-]{1,40}$/.test(featureId)) {
+        ipcRenderer.send('selector-canary', featureId);
+      }
+    },
     setCallActive: (isActive) => ipcRenderer.send('call-state-changed', Boolean(isActive)),
     verifyPrivacyPin: (pin) => ipcRenderer.invoke('verify-privacy-pin', String(pin || '')),
     saveStudioSettings: (partial) => ipcRenderer.invoke('save-studio-settings', partial),
@@ -61,8 +67,58 @@ if (IS_TEAMS_ALLOWED_HOST) {
   });
 }
 
+// BEGIN teamux-selector-canary
+// Self-contained factory (no outer references): it is serialised with toString() into the page world,
+// and test/canary.test.js extracts it between these markers to test it under plain Node.
+// Each check says when a Teams DOM hook is expected (isExpected) and whether it matched (isFound).
+// If a hook is expected but missing for longer than its grace period, the check is reported once per session.
+function createTeamuxSelectorCanary(options) {
+  const opts = options || {};
+  const now = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  const log = typeof opts.log === 'function' ? opts.log : () => {};
+  const onReport = typeof opts.onReport === 'function' ? opts.onReport : () => {};
+  const checks = Array.isArray(opts.checks) ? opts.checks.filter((c) => c && typeof c.id === 'string') : [];
+  const graceFor = (check) => {
+    const override = typeof opts.graceMs === 'function' ? opts.graceMs(check) : opts.graceMs;
+    const g = Number.isFinite(override) ? override : check.graceMs;
+    return Number.isFinite(g) && g >= 0 ? g : 60000;
+  };
+  const missingSince = new Map();
+  const reported = new Set();
+
+  return {
+    tick() {
+      const t = now();
+      const newlyReported = [];
+      for (const check of checks) {
+        if (reported.has(check.id)) continue;
+        let expected = false;
+        try { expected = Boolean(check.isExpected()); } catch (_) { expected = false; }
+        if (!expected) { missingSince.delete(check.id); continue; }
+        // A check that throws counts as found: the canary must never cry wolf because of its own bug.
+        let found = true;
+        try { found = Boolean(check.isFound()); } catch (_) { found = true; }
+        if (found) { missingSince.delete(check.id); continue; }
+        if (!missingSince.has(check.id)) missingSince.set(check.id, t);
+        if (t - missingSince.get(check.id) >= graceFor(check)) {
+          reported.add(check.id);
+          missingSince.delete(check.id);
+          newlyReported.push(check.id);
+          try { log(`[Teamux Canary] ${check.id}: selector not found`); } catch (_) {}
+          try { onReport(check); } catch (_) {}
+        }
+      }
+      return newlyReported;
+    },
+    reported() {
+      return Array.from(reported);
+    }
+  };
+}
+// END teamux-selector-canary
+
 // Page-world hook function executed directly in the main world (bypasses CSP via webFrame)
-function initTeamuxPageHook() {
+function initTeamuxPageHook(createSelectorCanary) {
   if (window.__teamuxInitialized) return;
   window.__teamuxInitialized = true;
 
@@ -2529,7 +2585,7 @@ function initTeamuxPageHook() {
   // Intercept left App Bar clicks in window capture phase during an active call
   // so React/Fluent UI cannot navigate the meeting window away to Calendar/Teams/Chat.
   if (isTopFrame) {
-    const EXCLUDED_TEAMUX_SEL = '#teamux-studio-widget, #teamux-call-banner, #teamux-privacy-lock, #teamux-popout-toast';
+    const EXCLUDED_TEAMUX_SEL = '#teamux-studio-widget, #teamux-call-banner, #teamux-privacy-lock, #teamux-popout-toast, #teamux-canary-notice';
     const EXCLUDED_CALL_CTRL_SEL = '[data-tid*="hangup" i], #hangup-button, [data-tid*="calling-toolbar" i], [data-tid*="calling-controls" i], [data-tid*="control-bar" i], [data-tid*="call-controls" i], [data-tid*="microphone" i], [data-tid*="camera" i], [data-tid*="share" i], [data-tid*="roster" i], [data-tid*="participant" i], [data-tid*="reaction" i], [data-tid*="raise" i], [data-tid*="meeting-chat" i], [aria-label*="Leave call" i], [aria-label*="Hang up" i]';
     const APP_BAR_CONTAINER_SEL = '[data-tid="app-bar"], [data-tid="app-bar-items"], [data-tid="app-bar-wrapper"], [data-tid*="app-bar" i], nav[aria-label*="App bar" i], nav[aria-label*="Primary" i], [class*="app-bar" i], [id*="app-bar" i]';
     const CLICKABLE_NAV_SEL = 'button, a, [role="button"], [role="tab"], [role^="menuitem"], [role="treeitem"], [role="option"], [role="link"], [data-tid^="app-bar-"], [tabindex]';
@@ -2678,6 +2734,146 @@ function initTeamuxPageHook() {
     }, true);
   }
 
+  // -------------------------------------------------------------
+  // Selector canary: early warning when a Teams update renames a DOM hook Teamux relies on.
+  // Logs one "[Teamux Canary] <id>: selector not found" line per feature per session (page console + main log)
+  // and shows one small dismissible notice. Nothing is sent outside this machine.
+  // -------------------------------------------------------------
+  const CANARY_FEATURE_LABELS = {
+    'call-controls': 'Return-to-call banner and hang-up clean-up',
+    'app-bar': 'Opening Calendar or Chat in a separate window during a call',
+    'theme-layout': 'Teamux themes'
+  };
+  const CANARY_CALL_SEL = [
+    ACTIVE_CALL_DOM_SELECTOR,
+    '[data-tid="return-to-call-button"]',
+    '[data-tid="calling-header-return-button"]',
+    '[data-tid*="calling-pip" i]',
+    '[data-tid*="calling-mini" i]',
+    '[aria-label*="Return to call" i]',
+    '[aria-label*="Return to meeting" i]'
+  ].join(', ');
+  const CANARY_APP_BAR_SEL = '[data-tid="app-bar"], [data-tid="app-bar-items"], [data-tid="app-bar-wrapper"], [data-tid*="app-bar" i], nav[aria-label*="App bar" i]';
+  const CANARY_THEME_LAYOUT_SEL = '[data-tid="app-layout"], [data-tid="app-header"], [data-tid="chat-list"], [data-tid="chat-pane"], [data-tid="message-pane"], [data-tid="team-list"]';
+  // The signed-in Teams shell tags many elements with data-tid; sign-in and marketing pages do not.
+  const CANARY_SHELL_MIN_TIDS = 25;
+  const pendingCanaryNotices = [];
+
+  const canaryDocs = () => {
+    const docs = [document];
+    try {
+      for (const fr of document.querySelectorAll('iframe')) {
+        try { if (fr.contentDocument) docs.push(fr.contentDocument); } catch (_) {}
+      }
+    } catch (_) {}
+    return docs;
+  };
+  const canaryExists = (selector) => canaryDocs().some((doc) => {
+    try { return Boolean(doc.querySelector(selector)); } catch (_) { return false; }
+  });
+  const isTeamsShellLoaded = () => {
+    try {
+      return document.visibilityState !== 'hidden' &&
+        document.querySelectorAll('[data-tid]').length >= CANARY_SHELL_MIN_TIDS;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  function renderCanaryNotice() {
+    if (!isTopFrame || !document.body || runtimeConfig.isPrivacyLocked || pendingCanaryNotices.length === 0) return;
+    let box = document.getElementById('teamux-canary-notice');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'teamux-canary-notice';
+      box.setAttribute('role', 'status');
+      box.style.cssText = [
+        'position:fixed',
+        'bottom:18px',
+        'left:18px',
+        'max-width:360px',
+        'z-index:2147483646',
+        'background:rgba(15,23,42,0.96)',
+        'color:#f8fafc',
+        'border:1px solid #f59e0b',
+        'border-radius:10px',
+        'padding:10px 12px',
+        'font-size:12.5px',
+        'line-height:1.4',
+        'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
+        'box-shadow:0 8px 24px rgba(0,0,0,0.55)'
+      ].join(';');
+      const title = document.createElement('div');
+      title.style.cssText = 'font-weight:700;margin-bottom:4px;';
+      title.textContent = 'Teams has changed. Some Teamux features may need an update.';
+      const list = document.createElement('ul');
+      list.id = 'teamux-canary-list';
+      list.style.cssText = 'margin:0 0 8px 16px;padding:0;';
+      const btn = document.createElement('button');
+      btn.id = 'teamux-canary-dismiss';
+      btn.type = 'button';
+      btn.textContent = 'Dismiss';
+      btn.style.cssText = 'background:#334155;color:#f8fafc;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px;';
+      btn.addEventListener('click', () => box.remove());
+      box.appendChild(title);
+      box.appendChild(list);
+      box.appendChild(btn);
+      document.body.appendChild(box);
+    }
+    const list = box.querySelector('#teamux-canary-list');
+    while (pendingCanaryNotices.length > 0) {
+      const id = pendingCanaryNotices.shift();
+      const li = document.createElement('li');
+      li.setAttribute('data-canary-id', id);
+      li.textContent = CANARY_FEATURE_LABELS[id] || id;
+      if (list) list.appendChild(li);
+    }
+  }
+
+  function startSelectorCanary() {
+    if (!isTopFrame || typeof createSelectorCanary !== 'function' || window.__teamuxCanaryStarted) return;
+    window.__teamuxCanaryStarted = true;
+    // Grace and interval can only be shortened by the main process config (used by the smoke test).
+    const clampMs = (v, fallback) => (Number.isFinite(v) && v >= 250 ? Math.min(v, 600000) : fallback);
+    const canary = createSelectorCanary({
+      graceMs: () => (Number.isFinite(runtimeConfig.canaryGraceMs) ? clampMs(runtimeConfig.canaryGraceMs, undefined) : undefined),
+      log: (line) => console.warn(line),
+      onReport: (check) => {
+        window.teamuxBridge?.reportSelectorCanary(check.id);
+        pendingCanaryNotices.push(check.id);
+        renderCanaryNotice();
+      },
+      checks: [
+        {
+          id: 'call-controls',
+          graceMs: 60000,
+          // A live WebRTC connection in the main window means a call is running, so call controls must exist.
+          isExpected: () => !isBrowsePopoutWindow && hasLivePeerConnection(),
+          isFound: () => canaryExists(CANARY_CALL_SEL)
+        },
+        {
+          id: 'app-bar',
+          graceMs: 60000,
+          isExpected: () => !isBrowsePopoutWindow && isTeamsShellLoaded(),
+          isFound: () => canaryExists(CANARY_APP_BAR_SEL)
+        },
+        {
+          id: 'theme-layout',
+          graceMs: 60000,
+          isExpected: () => currentTheme !== 'default' && isTeamsShellLoaded(),
+          isFound: () => canaryExists(CANARY_THEME_LAYOUT_SEL)
+        }
+      ]
+    });
+    const loop = () => {
+      canary.tick();
+      renderCanaryNotice();
+      if (canary.reported().length >= Object.keys(CANARY_FEATURE_LABELS).length) return;
+      setTimeout(loop, clampMs(runtimeConfig.canaryIntervalMs, 15000));
+    };
+    setTimeout(loop, 2000);
+  }
+
   const initTopFrameOnDomReady = () => {
     if (!isTopFrame) return;
 
@@ -2695,6 +2891,7 @@ function initTeamuxPageHook() {
     updateActiveCallBanner();
     syncSelfViewMirrorState();
     applyPrivacyLockState();
+    startSelectorCanary();
 
     // Watchdog for SPA navigation, lock enforcement & cross-frame call state sync (lightweight)
     setInterval(() => {
@@ -2767,7 +2964,7 @@ function initTeamuxPageHook() {
 // Execute page-world hook only on authorized Teams origins
 if (IS_TEAMS_ALLOWED_HOST) {
   try {
-    webFrame.executeJavaScript(`(${initTeamuxPageHook.toString()})();`);
+    webFrame.executeJavaScript(`(${initTeamuxPageHook.toString()})(${createTeamuxSelectorCanary.toString()});`);
   } catch (err) {
     console.error('[Teamux Preload] Failed to inject page hook:', err);
   }

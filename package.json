@@ -2,7 +2,7 @@
   "name": "teamux",
   "productName": "Teamux",
   "desktopName": "teamux.desktop",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "description": "Unofficial Microsoft Teams desktop client for Linux and Windows with Adaptive Network Guardian, Low-Hardware Mode, Studio Camera, and Hardened Isolation.",
   "main": "src/main/index.js",
   "author": "QuietByte <hello@quietbytehq.uk>",
@@ -15,8 +15,10 @@
   "scripts": {
     "start": "electron . --no-sandbox",
     "lint": "node scripts/lint.js",
-    "test": "node --test test/unit.test.js",
+    "test": "node --test test/unit.test.js test/canary.test.js",
     "test:smoke": "electron --no-sandbox test/electron-smoke.test.js",
+    "test:live": "electron --no-sandbox test/teams-live-check.js",
+    "test:app-log": "node scripts/app-log-check.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --linux AppImage deb tar.gz snap pacman --win portable zip",
     "dist:linux": "electron-builder --linux AppImage deb tar.gz snap pacman",
@@ -40,7 +42,7 @@
     "quietbyte"
   ],
   "devDependencies": {
-    "electron": "^45.3.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   }
 }

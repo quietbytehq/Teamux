@@ -6,8 +6,12 @@ const assert = require('node:assert/strict');
 
 const {
   TRUSTED_DOMAINS,
+  EMBED_ONLY_DOMAINS,
+  EMBED_TRUSTED_DOMAINS,
   MEDIA_TRUSTED_DOMAINS,
   isTrustedOrigin,
+  isEmbeddableOrigin,
+  isTeamsAppOrigin,
   isMediaPermissionOrigin,
   checkPermissionAllowed,
   isFrameUrlAllowedForSubframe
@@ -134,11 +138,70 @@ test('user-agent and Client Hints configuration stays consistent and covers all 
   assert.ok(SEC_CH_UA_HEADER.includes(`"Google Chrome";v="${CHROME_MAJOR}"`));
   assert.ok(SEC_CH_UA_HEADER.includes('"Not_A Brand";v="24"'));
 
-  // Every domain in TRUSTED_DOMAINS (including skype.com) must have a matching pattern in user-agent.js
-  for (const domain of TRUSTED_DOMAINS) {
+  // Every top-level and embedded domain (including skype.com) must be covered by a pattern in user-agent.js
+  const patternDomains = USER_AGENT_URL_PATTERNS.map((p) => p.replace(/^\*:\/\/\*\./, '').replace(/\/\*$/, ''));
+  for (const domain of EMBED_TRUSTED_DOMAINS) {
     assert.ok(
-      USER_AGENT_URL_PATTERNS.includes(`*://*.${domain}/*`),
-      `USER_AGENT_URL_PATTERNS is missing *://*.${domain}/*`
+      patternDomains.some((pd) => domain === pd || domain.endsWith(`.${pd}`)),
+      `USER_AGENT_URL_PATTERNS does not cover ${domain}`
     );
+  }
+});
+
+test('top-level pages are limited to Teams and Microsoft sign-in; broad Microsoft hosts are iframe-only', () => {
+  const topLevelOk = [
+    'https://teams.cloud.microsoft/',
+    'https://teams.microsoft.com/l/meetup-join/19%3ameeting',
+    'https://teams.live.com/v2/',
+    'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
+    'https://device.login.microsoftonline.com/',
+    'https://login.microsoft.com/',
+    'https://login.live.com/oauth20_authorize.srf',
+    'https://account.live.com/proofs/Add',
+    'https://mysignins.microsoft.com/register',
+    'https://autologon.microsoftazuread-sso.com/',
+    'https://aadcdn.msftauth.net/ests/content',
+    'https://statics.teams.cdn.office.net/evergreen-assets/sdk.js'
+  ];
+  for (const url of topLevelOk) {
+    assert.equal(isTrustedOrigin(url), true, `Expected top-level allowed: ${url}`);
+    assert.equal(isEmbeddableOrigin(url), true, `Expected embeddable: ${url}`);
+  }
+
+  const embedOnly = [
+    'https://contoso.sharepoint.com/sites/x/SitePages/login.aspx',
+    'https://contoso-my.sharepoint.com/personal/a/Documents/f.docx',
+    'https://onedrive.live.com/?id=1',
+    'https://outlook.live.com/mail/',
+    'https://www.office.com/',
+    'https://outlook.office.com/calendar/',
+    'https://www.microsoft.com/',
+    'https://forms.office.com/r/abc',
+    'https://loop.cloud.microsoft/p/x',
+    'https://customer.vo.msecnd.net/page.html',
+    'https://web.skype.com/',
+    'https://usc-word-edit.officeapps.live.com/we/wordeditorframe.aspx'
+  ];
+  for (const url of embedOnly) {
+    assert.equal(isTrustedOrigin(url), false, `Expected NOT allowed as a top-level page: ${url}`);
+    assert.equal(isEmbeddableOrigin(url), true, `Expected allowed inside Teams as an iframe: ${url}`);
+    assert.equal(isFrameUrlAllowedForSubframe(url), true, `Expected subframe allowed: ${url}`);
+  }
+
+  for (const url of ['https://example.com/', 'https://sharepoint.com.evil.com/', 'http://contoso.sharepoint.com/']) {
+    assert.equal(isEmbeddableOrigin(url), false, `Expected rejected everywhere: ${url}`);
+  }
+
+  for (const d of EMBED_ONLY_DOMAINS) {
+    assert.equal(TRUSTED_DOMAINS.includes(d), false, `${d} must not be a top-level domain`);
+  }
+});
+
+test('start, launch and settings URLs accept only the three Teams web apps', () => {
+  for (const domain of MEDIA_TRUSTED_DOMAINS) {
+    assert.equal(isTeamsAppOrigin(`https://${domain}/`), true);
+  }
+  for (const url of ['https://login.microsoftonline.com/', 'https://contoso.sharepoint.com/', 'https://statics.teams.cdn.office.net/', 'http://teams.cloud.microsoft/']) {
+    assert.equal(isTeamsAppOrigin(url), false, `Expected rejected as a start URL: ${url}`);
   }
 });

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-v2.2.2-indigo.svg" alt="Version v2.2.2"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-v2.2.3-indigo.svg" alt="Version v2.2.3"></a>
   <a href="https://snapcraft.io/teamux"><img src="https://img.shields.io/badge/snapcraft-teamux-orange.svg" alt="Snapcraft"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20x64-lightgrey.svg" alt="Supported Platforms"></a>
 </p>
@@ -19,7 +19,16 @@
 
 ---
 
-## ✨ What's New in v2.2.2
+## ✨ What's New in v2.2.3
+
+- 🔔 **Early warning when Teams changes:** a local selector canary logs `[Teamux Canary]` and shows a small dismissible note when a Teams page hook Teamux relies on stops matching, plus a weekly signed-out compatibility check on GitHub Actions (see **Keeping Up With Teams Changes**).
+- 🔐 **Security updates:**
+  - Electron 45.8.2 (Chromium 156.0.8078.159) with the latest Chromium security fixes.
+  - Only Microsoft Teams and Microsoft sign-in pages can open as a whole window inside Teamux. Other links (SharePoint, OneDrive, Office and other Microsoft pages) open in your browser, where you can see the address; they still work as embedded previews inside Teams.
+  - The start URL, `msteams:` links and the Settings Teams URL accept only the three Teams web apps.
+  - Build tools updated (cross-spawn 7.1.2).
+
+### Earlier in v2.2.2
 
 - 🛡️ **Hardening for Meeting Pop-Outs & Connectivity (Issue #1 Hardening):**
   - Hardened `about:blank` initial pop-out creation and recursive child-window navigation/fail-load handling, added `data:` subframe support, and expanded trusted Microsoft CDN/SSO/Skype host coverage (`office.net`, `msecnd.net`, `microsoftazuread-sso.com`, `msftidentity.com`, `skype.com`).
@@ -45,7 +54,7 @@
 
 ---
 
-## 📦 Downloads & Installation (v2.2.2)
+## 📦 Downloads & Installation (v2.2.3)
 
 Download binaries from [Releases](https://github.com/quietbytehq/teamux/releases) or install via Snapcraft. The PDF user guides live in this repo under `docs/` (see **Documentation** below) — note the current v2.2.x releases do not bundle a guide PDF.
 
@@ -56,18 +65,18 @@ Download binaries from [Releases](https://github.com/quietbytehq/teamux/releases
   ```
 * **Universal AppImage:**
   ```bash
-  chmod +x teamux-v2.2.2-linux-x86_64.AppImage
-  ./teamux-v2.2.2-linux-x86_64.AppImage
+  chmod +x teamux-v2.2.3-linux-x86_64.AppImage
+  ./teamux-v2.2.3-linux-x86_64.AppImage
   ```
-* **Ubuntu / Debian (`.deb`):** `sudo apt install ./teamux-v2.2.2-linux-amd64.deb`
-* **Arch Linux (`.pacman`):** `sudo pacman -U teamux-v2.2.2-linux-x64.pacman`
-* **Portable Tarball (`.tar.gz`):** `tar -xvf teamux-v2.2.2-linux-x64.tar.gz`
+* **Ubuntu / Debian (`.deb`):** `sudo apt install ./teamux-v2.2.3-linux-amd64.deb`
+* **Arch Linux (`.pacman`):** `sudo pacman -U teamux-v2.2.3-linux-x64.pacman`
+* **Portable Tarball (`.tar.gz`):** `tar -xvf teamux-v2.2.3-linux-x64.tar.gz`
 
 ### 🪟 Windows
-* **MSI Installer (Enterprise / Intune / GPO):** Download [`teamux-v2.2.2-windows-x64.msi`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-x64.msi)
-* **Setup Installer (`.exe`):** Download [`teamux-v2.2.2-windows-setup-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-setup-x64.exe)
-* **Portable Executable:** Download and double-click [`teamux-v2.2.2-windows-portable-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-portable-x64.exe) (no installation or admin rights required).
-* **Standalone Zip:** Extract [`teamux-v2.2.2-windows-x64.zip`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-x64.zip) and run `Teamux.exe`.
+* **MSI Installer (Enterprise / Intune / GPO):** Download [`teamux-v2.2.3-windows-x64.msi`](https://github.com/quietbytehq/teamux/releases/download/v2.2.3/teamux-v2.2.3-windows-x64.msi)
+* **Setup Installer (`.exe`):** Download [`teamux-v2.2.3-windows-setup-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.3/teamux-v2.2.3-windows-setup-x64.exe)
+* **Portable Executable:** Download and double-click [`teamux-v2.2.3-windows-portable-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.3/teamux-v2.2.3-windows-portable-x64.exe) (no installation or admin rights required).
+* **Standalone Zip:** Extract [`teamux-v2.2.3-windows-x64.zip`](https://github.com/quietbytehq/teamux/releases/download/v2.2.3/teamux-v2.2.3-windows-x64.zip) and run `Teamux.exe`.
 
 ---
 
@@ -85,6 +94,24 @@ cd teamux
 npm install
 npm run dist        # Builds all Linux & Windows targets
 ```
+
+## 🔔 Keeping Up With Teams Changes
+
+Teamux wraps the Teams web app, so a Microsoft update can rename the page hooks some Teamux features rely on. Two early warnings catch this:
+
+- **Selector canary (in the app):** if a hook Teamux expects (call controls during a call, the left app bar, theme layout areas) stops matching for a minute, Teamux logs one `[Teamux Canary] <feature>: selector not found` line and shows a small dismissible notice naming the feature. It is local only: nothing is sent anywhere.
+- **Weekly check (GitHub Actions):** `.github/workflows/weekly-teams-check.yml` runs every Monday and on demand. It runs lint, unit and smoke tests, then loads the real Teams site signed out with the shipped Electron and fails on an "update your browser" message, a navigation to a host outside the trusted list, a `[Teamux Security] Blocked` or `Denied permission` log, or a load failure.
+
+Run the same checks locally:
+
+```bash
+npm run lint && npm test
+xvfb-run -a npm run test:smoke        # needs a display; xvfb-run on headless Linux
+xvfb-run -a npm run test:live         # signed-out live load of teams.cloud.microsoft
+xvfb-run -a npm run test:app-log      # starts the real app for 60 s and checks its log
+```
+
+When the canary fires, open **View ➔ Toggle Developer Tools**, inspect the affected Teams control, and update its selector in `src/preload/teams-preload.js`.
 
 ## 📄 License
 Licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
