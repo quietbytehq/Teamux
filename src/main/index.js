@@ -1,5 +1,5 @@
 // src/main/index.js
-// Main process entry point for Teamux v2.2.1
+// Main process entry point for Teamux v2.2.2
 
 const { app, BrowserWindow, session, ipcMain, shell, screen, dialog } = require('electron');
 const path = require('path');
@@ -361,6 +361,9 @@ function checkForUpdates(silent = false) {
 
 function attachNavigationSecurity(win) {
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (!url || url === 'about:blank') {
+      return { action: 'allow' };
+    }
     if (!isTrustedOrigin(url)) {
       openSafeExternalUrl(url);
       return { action: 'deny' };
@@ -369,7 +372,7 @@ function attachNavigationSecurity(win) {
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (!isTrustedOrigin(url)) {
+    if (url !== 'about:blank' && !isTrustedOrigin(url)) {
       event.preventDefault();
       openSafeExternalUrl(url);
     }
@@ -378,7 +381,7 @@ function attachNavigationSecurity(win) {
   // Restrict subframes against navigating to arbitrary external or executable schemes
   win.webContents.on('will-frame-navigate', (event) => {
     const url = event.url || '';
-    if (url === 'about:blank' || url.startsWith('blob:') || isTrustedOrigin(url)) {
+    if (isFrameUrlAllowedForSubframe(url)) {
       return;
     }
     event.preventDefault();
@@ -405,7 +408,28 @@ function attachNavigationSecurity(win) {
 }
 
 function isFrameUrlAllowedForSubframe(url) {
-  return url === 'about:blank' || url.startsWith('blob:') || isTrustedOrigin(url);
+  return url === 'about:blank' || url.startsWith('blob:') || url.startsWith('data:') || isTrustedOrigin(url);
+}
+
+function registerChildWindow(childWindow, iconPath) {
+  childWindow.setIcon(iconPath);
+  childWindow.setMinimumSize(640, 480);
+  allActiveWindows.add(childWindow);
+  attachNavigationSecurity(childWindow);
+
+  childWindow.webContents.on('did-create-window', (nestedChild) => {
+    registerChildWindow(nestedChild, iconPath);
+  });
+
+  childWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame && errorCode !== -3) {
+      console.error(`[Teamux] Child window failed to load (${errorCode}: ${errorDescription}): ${validatedURL}`);
+    }
+  });
+
+  childWindow.on('closed', () => {
+    allActiveWindows.delete(childWindow);
+  });
 }
 
 async function createMainWindow(initialDeepLinkUrl = null) {
@@ -527,14 +551,7 @@ async function createMainWindow(initialDeepLinkUrl = null) {
   attachNavigationSecurity(mainWindow);
 
   mainWindow.webContents.on('did-create-window', (childWindow) => {
-    childWindow.setIcon(iconPath);
-    childWindow.setMinimumSize(640, 480);
-    allActiveWindows.add(childWindow);
-    attachNavigationSecurity(childWindow);
-
-    childWindow.on('closed', () => {
-      allActiveWindows.delete(childWindow);
-    });
+    registerChildWindow(childWindow, iconPath);
   });
 
   const teamsUrl = initialDeepLinkUrl || store.get('teamsUrl', 'https://teams.cloud.microsoft/');
@@ -805,11 +822,7 @@ ipcMain.on('open-popout-view', (event, rawTarget) => {
   attachNavigationSecurity(browsePopoutWindow);
 
   browsePopoutWindow.webContents.on('did-create-window', (childWindow) => {
-    childWindow.setIcon(iconPath);
-    childWindow.setMinimumSize(640, 480);
-    allActiveWindows.add(childWindow);
-    attachNavigationSecurity(childWindow);
-    childWindow.on('closed', () => allActiveWindows.delete(childWindow));
+    registerChildWindow(childWindow, iconPath);
   });
 
   const currentPop = browsePopoutWindow;

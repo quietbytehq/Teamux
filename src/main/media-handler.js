@@ -9,7 +9,7 @@ let activePickerWindow = null;
 let activePickerCallback = null;
 let pickerIpcRegistered = false;
 
-const TRUSTED_HOST_REGEX = /(^|\.)(teams\.cloud\.microsoft|teams\.microsoft\.com|cloud\.microsoft|teams\.live\.com|microsoft\.com|microsoftonline\.com|live\.com|office\.com|office365\.com|sharepoint\.com|skype\.com|msftauth\.net)$/i;
+const TRUSTED_HOST_REGEX = /(^|\.)(teams\.cloud\.microsoft|teams\.microsoft\.com|cloud\.microsoft|teams\.live\.com|microsoft\.com|microsoftonline\.com|live\.com|office\.com|office365\.com|office\.net|sharepoint\.com|skype\.com|msftauth\.net|msecnd\.net|microsoftazuread-sso\.com|msftidentity\.com)$/i;
 const MEDIA_TRUSTED_HOST_REGEX = /(^|\.)(teams\.cloud\.microsoft|teams\.microsoft\.com|teams\.live\.com)$/i;
 
 const ALLOWED_MEDIA_PERMISSIONS = new Set([

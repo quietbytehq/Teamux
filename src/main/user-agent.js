@@ -2,8 +2,8 @@
 // Configures User-Agent and Client Hints to ensure Microsoft Teams
 // fully enables HD calling, camera, and screen sharing on Linux and Windows.
 
-const CHROME_VERSION = '131.0.0.0';
-const CHROME_MAJOR = '131';
+const CHROME_VERSION = process.versions.chrome || '131.0.0.0';
+const CHROME_MAJOR = CHROME_VERSION.split('.')[0] || '131';
 
 const IS_WIN = process.platform === 'win32';
 const CHROME_UA = IS_WIN
@@ -25,6 +25,10 @@ function setupUserAgent(session) {
       '*://*.live.com/*',
       '*://*.office.com/*',
       '*://*.office365.com/*',
+      '*://*.office.net/*',
+      '*://*.msecnd.net/*',
+      '*://*.microsoftazuread-sso.com/*',
+      '*://*.msftidentity.com/*',
       '*://*.sharepoint.com/*',
       '*://*.msftauth.net/*'
     ]
