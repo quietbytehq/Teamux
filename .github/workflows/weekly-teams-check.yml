@@ -1,0 +1,73 @@
+name: Weekly Teams Compatibility Check (signed out)
+
+# Early warning for Microsoft-side changes to the Teams web app.
+# Runs Teamux's own checks plus a signed-out load of the real Teams site under the Electron
+# version Teamux ships. It never signs in, stores no credentials and posts nothing.
+# GitHub emails the workflow owner when a scheduled run fails.
+
+on:
+  schedule:
+    - cron: '0 4 * * 1' # Mondays 04:00 UTC (09:00 in Pakistan)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-teams-check
+  cancel-in-progress: false
+
+jobs:
+  teams-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies (lockfile Electron = shipped Electron)
+        run: npm ci
+
+      - name: Ensure virtual display is available
+        run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests (security policy, UA parity, selector canary)
+        if: success() || failure()
+        run: npm test
+
+      - name: Electron smoke test (UA/Client Hints, error page, selector canary)
+        if: success() || failure()
+        run: xvfb-run -a npm run test:smoke
+
+      - name: Live signed-out Teams check (unsupported-browser banner, new domains, load failures)
+        if: success() || failure()
+        env:
+          LIVE_CHECK_REPORT: teams-live-check.json
+        run: xvfb-run -a npm run test:live
+
+      - name: Real app log check (60 seconds, signed out)
+        if: success() || failure()
+        run: xvfb-run -a node scripts/app-log-check.js 60 2>&1 | tee app-log-check.txt; exit ${PIPESTATUS[0]}
+        shell: bash
+
+      - name: Upload check reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: weekly-teams-check
+          path: |
+            teams-live-check.json
+            app-log-check.txt
+          if-no-files-found: ignore
+          retention-days: 30

@@ -11,6 +11,7 @@ const { setupMediaHandlers, isTrustedOrigin } = require('./media-handler');
 const { isFrameUrlAllowedForSubframe } = require('./security-policy');
 const { createTray, setTrayUnreadCount } = require('./tray');
 const { buildAppMenu } = require('./menu');
+const { createCanaryLogger } = require('./canary');
 
 // 1. Single Instance Lock
 const gotTheLock = app.requestSingleInstanceLock();
@@ -756,6 +757,13 @@ const handleTermination = () => {
 
 process.on('SIGINT', handleTermination);
 process.on('SIGTERM', handleTermination);
+
+// IPC: Selector canary from the Teams preload (sender validated, known ids only, logged once per session)
+const reportSelectorCanary = createCanaryLogger();
+ipcMain.on('selector-canary', (event, featureId) => {
+  if (!isAuthorizedTeamsSender(event)) return;
+  reportSelectorCanary(featureId);
+});
 
 // IPC: Unread badge update from preload (sender & value validated)
 ipcMain.on('unread-badge-update', (event, rawCount) => {

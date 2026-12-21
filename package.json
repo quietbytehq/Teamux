@@ -15,8 +15,10 @@
   "scripts": {
     "start": "electron . --no-sandbox",
     "lint": "node scripts/lint.js",
-    "test": "node --test test/unit.test.js",
+    "test": "node --test test/unit.test.js test/canary.test.js",
     "test:smoke": "electron --no-sandbox test/electron-smoke.test.js",
+    "test:live": "electron --no-sandbox test/teams-live-check.js",
+    "test:app-log": "node scripts/app-log-check.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --linux AppImage deb tar.gz snap pacman --win portable zip",
     "dist:linux": "electron-builder --linux AppImage deb tar.gz snap pacman",

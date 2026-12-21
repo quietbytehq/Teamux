@@ -86,5 +86,23 @@ npm install
 npm run dist        # Builds all Linux & Windows targets
 ```
 
+## 🔔 Keeping Up With Teams Changes
+
+Teamux wraps the Teams web app, so a Microsoft update can rename the page hooks some Teamux features rely on. Two early warnings catch this:
+
+- **Selector canary (in the app):** if a hook Teamux expects (call controls during a call, the left app bar, theme layout areas) stops matching for a minute, Teamux logs one `[Teamux Canary] <feature>: selector not found` line and shows a small dismissible notice naming the feature. It is local only: nothing is sent anywhere.
+- **Weekly check (GitHub Actions):** `.github/workflows/weekly-teams-check.yml` runs every Monday and on demand. It runs lint, unit and smoke tests, then loads the real Teams site signed out with the shipped Electron and fails on an "update your browser" message, a navigation to a host outside the trusted list, a `[Teamux Security] Blocked` or `Denied permission` log, or a load failure.
+
+Run the same checks locally:
+
+```bash
+npm run lint && npm test
+xvfb-run -a npm run test:smoke        # needs a display; xvfb-run on headless Linux
+xvfb-run -a npm run test:live         # signed-out live load of teams.cloud.microsoft
+xvfb-run -a npm run test:app-log      # starts the real app for 60 s and checks its log
+```
+
+When the canary fires, open **View ➔ Toggle Developer Tools**, inspect the affected Teams control, and update its selector in `src/preload/teams-preload.js`.
+
 ## 📄 License
 Licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

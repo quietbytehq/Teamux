@@ -25,7 +25,12 @@ app.whenReady().then(async () => {
   let capturedHeaders = null;
 
   ipcMain.handle('get-window-role', () => ({ isBrowsePopout: false, target: null }));
-  ipcMain.handle('get-runtime-config', () => null);
+  // Shorten the selector canary's grace period and interval so the smoke test can watch it fire.
+  ipcMain.handle('get-runtime-config', () => ({ canaryGraceMs: 300, canaryIntervalMs: 250 }));
+  // A non-empty runtime config makes the page persist studio settings, which the real app handles.
+  ipcMain.handle('save-studio-settings', () => true);
+  const canaryReports = [];
+  ipcMain.on('selector-canary', (_event, featureId) => canaryReports.push(featureId));
 
   try {
     // 1. Verify outgoing HTTP User-Agent / Sec-CH-UA headers AND JS navigator.userAgentData parity
@@ -160,11 +165,57 @@ app.whenReady().then(async () => {
     assert.equal(errUi.hasRetry, true);
     assert.equal(errUi.hasHome, true);
 
+    // 3. Selector canary: a fake signed-in shell WITH the app bar must stay quiet,
+    //    the same shell WITHOUT the app bar must raise one notice and one IPC report.
+    const fakeShell = (withAppBar) => `(() => {
+      const root = document.createElement('div');
+      for (let i = 0; i < 40; i++) {
+        const d = document.createElement('div');
+        d.setAttribute('data-tid', 'fake-node-' + i);
+        root.appendChild(d);
+      }
+      if (${withAppBar}) {
+        const bar = document.createElement('nav');
+        bar.setAttribute('data-tid', 'app-bar');
+        root.appendChild(bar);
+      }
+      document.body.appendChild(root);
+      return true;
+    })()`;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const readCanary = () => win.webContents.executeJavaScript(`({
+      hasNotice: Boolean(document.getElementById('teamux-canary-notice')),
+      ids: Array.from(document.querySelectorAll('#teamux-canary-list li')).map((li) => li.getAttribute('data-canary-id'))
+    })`);
+
+    await win.loadURL('about:blank');
+    await win.webContents.executeJavaScript(fakeShell(true));
+    await sleep(4000);
+    const quiet = await readCanary();
+    assert.equal(quiet.hasNotice, false, `Canary fired although the app bar was present: ${JSON.stringify(quiet)}`);
+    assert.deepEqual(canaryReports, []);
+
+    await win.loadURL('about:blank');
+    await win.webContents.executeJavaScript(fakeShell(false));
+    let fired = { hasNotice: false, ids: [] };
+    for (let i = 0; i < 40 && !fired.hasNotice; i++) {
+      await sleep(250);
+      fired = await readCanary();
+    }
+    assert.equal(fired.hasNotice, true, 'Canary notice did not appear for a missing app bar');
+    assert.deepEqual(fired.ids, ['app-bar'], 'Only the app-bar canary should fire (no call, default theme)');
+    await sleep(300);
+    assert.deepEqual(canaryReports, ['app-bar'], `Expected one app-bar IPC report, got ${JSON.stringify(canaryReports)}`);
+    await win.webContents.executeJavaScript(`document.getElementById('teamux-canary-dismiss').click(); true`);
+    const afterDismiss = await readCanary();
+    assert.equal(afterDismiss.hasNotice, false, 'Dismiss should remove the canary notice');
+
     console.log('ELECTRON SMOKE TEST PASSED:', {
       chromeVersion: CHROME_VERSION,
       brands: uaCheck.brands,
       liveErrSummary,
-      errSummary: errUi.summary
+      errSummary: errUi.summary,
+      canaryReports
     });
 
     win.destroy();
