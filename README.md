@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-v2.2.2-indigo.svg" alt="Version v2.2.2"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-v2.2.3-indigo.svg" alt="Version v2.2.3"></a>
   <a href="https://snapcraft.io/teamux"><img src="https://img.shields.io/badge/snapcraft-teamux-orange.svg" alt="Snapcraft"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20x64-lightgrey.svg" alt="Supported Platforms"></a>
 </p>
@@ -19,7 +19,16 @@
 
 ---
 
-## ✨ What's New in v2.2.2
+## ✨ What's New in v2.2.3
+
+- 🔔 **Early warning when Teams changes:** a local selector canary logs `[Teamux Canary]` and shows a small dismissible note when a Teams page hook Teamux relies on stops matching, plus a weekly signed-out compatibility check on GitHub Actions (see **Keeping Up With Teams Changes**).
+- 🔐 **Security updates:**
+  - Electron 45.8.2 (Chromium 156.0.8078.159) with the latest Chromium security fixes.
+  - Only Microsoft Teams and Microsoft sign-in pages can open as a whole window inside Teamux. Other links (SharePoint, OneDrive, Office and other Microsoft pages) open in your browser, where you can see the address; they still work as embedded previews inside Teams.
+  - The start URL, `msteams:` links and the Settings Teams URL accept only the three Teams web apps.
+  - Build tools updated (cross-spawn 7.1.2).
+
+### Earlier in v2.2.2
 
 - 🛡️ **Hardening for Meeting Pop-Outs & Connectivity (Issue #1 Hardening):**
   - Hardened `about:blank` initial pop-out creation and recursive child-window navigation/fail-load handling, added `data:` subframe support, and expanded trusted Microsoft CDN/SSO/Skype host coverage (`office.net`, `msecnd.net`, `microsoftazuread-sso.com`, `msftidentity.com`, `skype.com`).
@@ -45,7 +54,7 @@
 
 ---
 
-## 📦 Downloads & Installation (v2.2.2)
+## 📦 Downloads & Installation (v2.2.3)
 
 Download binaries from [Releases](https://github.com/quietbytehq/teamux/releases) or install via Snapcraft. The PDF user guides live in this repo under `docs/` (see **Documentation** below) — note the current v2.2.x releases do not bundle a guide PDF.
 
@@ -56,18 +65,18 @@ Download binaries from [Releases](https://github.com/quietbytehq/teamux/releases
   ```
 * **Universal AppImage:**
   ```bash
-  chmod +x teamux-v2.2.2-linux-x86_64.AppImage
-  ./teamux-v2.2.2-linux-x86_64.AppImage
+  chmod +x teamux-v2.2.3-linux-x86_64.AppImage
+  ./teamux-v2.2.3-linux-x86_64.AppImage
   ```
-* **Ubuntu / Debian (`.deb`):** `sudo apt install ./teamux-v2.2.2-linux-amd64.deb`
-* **Arch Linux (`.pacman`):** `sudo pacman -U teamux-v2.2.2-linux-x64.pacman`
-* **Portable Tarball (`.tar.gz`):** `tar -xvf teamux-v2.2.2-linux-x64.tar.gz`
+* **Ubuntu / Debian (`.deb`):** `sudo apt install ./teamux-v2.2.3-linux-amd64.deb`
+* **Arch Linux (`.pacman`):** `sudo pacman -U teamux-v2.2.3-linux-x64.pacman`
+* **Portable Tarball (`.tar.gz`):** `tar -xvf teamux-v2.2.3-linux-x64.tar.gz`
 
 ### 🪟 Windows
-* **MSI Installer (Enterprise / Intune / GPO):** Download [`teamux-v2.2.2-windows-x64.msi`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-x64.msi)
-* **Setup Installer (`.exe`):** Download [`teamux-v2.2.2-windows-setup-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-setup-x64.exe)
-* **Portable Executable:** Download and double-click [`teamux-v2.2.2-windows-portable-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-portable-x64.exe) (no installation or admin rights required).
-* **Standalone Zip:** Extract [`teamux-v2.2.2-windows-x64.zip`](https://github.com/quietbytehq/teamux/releases/download/v2.2.2/teamux-v2.2.2-windows-x64.zip) and run `Teamux.exe`.
+* **MSI Installer (Enterprise / Intune / GPO):** Download [`teamux-v2.2.3-windows-x64.msi`](https://github.com/quietbytehq/teamux/releases/download/v2.2.3/teamux-v2.2.3-windows-x64.msi)
+* **Setup Installer (`.exe`):** Download [`teamux-v2.2.3-windows-setup-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.3/teamux-v2.2.3-windows-setup-x64.exe)
+* **Portable Executable:** Download and double-click [`teamux-v2.2.3-windows-portable-x64.exe`](https://github.com/quietbytehq/teamux/releases/download/v2.2.3/teamux-v2.2.3-windows-portable-x64.exe) (no installation or admin rights required).
+* **Standalone Zip:** Extract [`teamux-v2.2.3-windows-x64.zip`](https://github.com/quietbytehq/teamux/releases/download/v2.2.3/teamux-v2.2.3-windows-x64.zip) and run `Teamux.exe`.
 
 ---
 
