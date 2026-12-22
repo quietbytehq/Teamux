@@ -68,6 +68,12 @@ jobs:
             if ($id.Publisher -ne 'CN=68A22DCF-856A-47F9-BCC7-AE6402326712') { throw "Wrong Publisher" }
             if ($m.Package.Properties.PublisherDisplayName -ne 'QuietByteHQ') { throw "Wrong PublisherDisplayName" }
             if ($id.Version -notmatch '^\d+\.\d+\.\d+\.0$') { throw "Version must end in .0 (got $($id.Version))" }
+            $pkgVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+            if ($id.Version -ne "$pkgVersion.0") { throw "Version $($id.Version) != $pkgVersion.0" }
+            $expected = 'internetClient,rescap:runFullTrust,DeviceCapability:microphone,DeviceCapability:webcam'
+            $got = ($m.Package.Capabilities.ChildNodes | ForEach-Object { if ($_.LocalName -eq 'DeviceCapability') { "DeviceCapability:$($_.Name)" } elseif ($_.Prefix) { "$($_.Prefix):$($_.Name)" } else { $_.Name } }) -join ','
+            if ($got -ne $expected) { throw "Capabilities are '$got', expected '$expected'" }
+            "### AppX manifest`n- Identity: $($id.Name) / $($id.Publisher)`n- Version: $($id.Version)`n- PublisherDisplayName: $($m.Package.Properties.PublisherDisplayName)`n- Capabilities: $got`n- Package: $($appx.Name), $($appx.Length) bytes" | Out-File -Append $env:GITHUB_STEP_SUMMARY
             foreach ($tile in 'StoreLogo.png','Square44x44Logo.png','Square150x150Logo.png','Wide310x150Logo.png') {
               $entry = $zip.GetEntry("assets/$tile")
               $repo = (Get-Item "assets\appx\$tile").Length
