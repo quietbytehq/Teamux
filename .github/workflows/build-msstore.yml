@@ -22,6 +22,10 @@ jobs:
   build-appx:
     runs-on: windows-latest
     steps:
+      # Keep LF line endings: test/canary.test.js (since v2.2.3) only matches LF source text.
+      - name: Use LF line endings for checkout
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
