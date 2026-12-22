@@ -1,0 +1,127 @@
+name: Build Microsoft Store package (AppX)
+
+# Builds the unsigned .appx for Microsoft Store submission (Microsoft signs it
+# during certification). Never publishes anything and uses no certificates or secrets.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'feat/msstore-*'
+  pull_request:
+    paths:
+      - 'electron-builder.yml'
+      - 'assets/appx/**'
+      - 'src/main/**'
+      - 'package.json'
+      - '.github/workflows/build-msstore.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-appx:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run lint and unit tests
+        run: npm run lint && npm test
+
+      - name: Build Microsoft Store package (.appx, x64)
+        run: npx electron-builder --win appx --x64 --publish never
+
+      - name: Inspect AppxManifest (identity, version, capabilities, tiles)
+        shell: pwsh
+        run: |
+          $appx = Get-ChildItem dist\*.appx | Select-Object -First 1
+          if (-not $appx) { throw "No .appx was produced" }
+          Write-Host "Package: $($appx.Name)  ($([math]::Round($appx.Length / 1MB, 1)) MB, $($appx.Length) bytes)"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($appx.FullName)
+          try {
+            $reader = New-Object IO.StreamReader($zip.GetEntry('AppxManifest.xml').Open())
+            [xml]$m = $reader.ReadToEnd(); $reader.Close()
+            $id = $m.Package.Identity
+            Write-Host "Identity Name:          $($id.Name)"
+            Write-Host "Identity Publisher:     $($id.Publisher)"
+            Write-Host "Identity Version:       $($id.Version)"
+            Write-Host "PublisherDisplayName:   $($m.Package.Properties.PublisherDisplayName)"
+            Write-Host "DisplayName:            $($m.Package.Properties.DisplayName)"
+            Write-Host "Application Id:         $($m.Package.Applications.Application.Id)"
+            $caps = $m.Package.Capabilities.ChildNodes | ForEach-Object { "$($_.Prefix):$($_.Name)".TrimStart(':') }
+            Write-Host "Capabilities:           $($caps -join ', ')"
+            if ($id.Name -ne 'QuietByteHQ.Teamux') { throw "Wrong Identity Name" }
+            if ($id.Publisher -ne 'CN=68A22DCF-856A-47F9-BCC7-AE6402326712') { throw "Wrong Publisher" }
+            if ($m.Package.Properties.PublisherDisplayName -ne 'QuietByteHQ') { throw "Wrong PublisherDisplayName" }
+            if ($id.Version -notmatch '^\d+\.\d+\.\d+\.0$') { throw "Version must end in .0 (got $($id.Version))" }
+            foreach ($tile in 'StoreLogo.png','Square44x44Logo.png','Square150x150Logo.png','Wide310x150Logo.png') {
+              $entry = $zip.GetEntry("assets/$tile")
+              $repo = (Get-Item "assets\appx\$tile").Length
+              if (-not $entry -or $entry.Length -ne $repo) { throw "Tile $tile missing or not ours (sample tile used?)" }
+              Write-Host "Tile OK: $tile ($repo bytes)"
+            }
+          } finally { $zip.Dispose() }
+
+      - name: Upload .appx artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teamux-msstore-appx
+          path: dist/*.appx
+          if-no-files-found: error
+
+      - name: Smoke test - register package (developer mode, no certificate) and launch
+        shell: pwsh
+        run: |
+          # Loose-file registration in developer mode needs no signature or certificate.
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v AllowDevelopmentWithoutDevLicense /d 1 | Out-Null
+          $appx = (Get-ChildItem dist\*.appx | Select-Object -First 1).FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'teamux-appx'
+          Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory($appx, $dir)
+          Remove-Item -Force (Join-Path $dir 'AppxSignature.p7x') -ErrorAction SilentlyContinue
+          Remove-Item -Force (Join-Path $dir 'AppxBlockMap.xml') -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force (Join-Path $dir '[Content_Types].xml') -ErrorAction SilentlyContinue
+          Add-AppxPackage -Register (Join-Path $dir 'AppxManifest.xml')
+          $pkg = Get-AppxPackage -Name 'QuietByteHQ.Teamux'
+          if (-not $pkg) { throw "Package did not register" }
+          Write-Host "Registered: $($pkg.PackageFullName)"
+          Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!Teamux"
+          $proc = $null
+          for ($i = 0; $i -lt 40 -and -not $proc; $i++) {
+            Start-Sleep -Milliseconds 500
+            $proc = Get-Process -Name Teamux -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+          }
+          if (-not $proc) { throw "Teamux (Store package) did not open a window" }
+          Write-Host "Teamux (Store package) running with a window: '$($proc.MainWindowTitle)' (PID $($proc.Id))"
+          Start-Sleep -Seconds 5
+          if ((Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -eq $null) { throw "Teamux exited shortly after start" }
+          Get-Process -Name Teamux -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-AppxPackage $pkg.PackageFullName
+          Write-Host "AppX smoke test PASSED (install + launch). Sign-in and meeting join are NOT tested here."
+
+  # Guard: the existing installers must still build with the new config.
+  existing-windows-targets:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Build MSI, NSIS, Portable, Zip (no upload)
+        run: npx electron-builder --win msi nsis portable zip --x64 --publish never
+      - name: List outputs
+        shell: pwsh
+        run: Get-ChildItem dist\*.msi, dist\*.exe, dist\*.zip | Select-Object Name, Length

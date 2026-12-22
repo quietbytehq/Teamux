@@ -11,6 +11,7 @@ const { setupMediaHandlers, isTrustedOrigin } = require('./media-handler');
 const { isFrameUrlAllowedForSubframe, isTeamsAppOrigin } = require('./security-policy');
 const { createTray, setTrayUnreadCount } = require('./tray');
 const { buildAppMenu } = require('./menu');
+const { isSelfUpdateEnabled } = require('./distribution');
 const { createCanaryLogger } = require('./canary');
 
 // 1. Single Instance Lock
@@ -288,6 +289,18 @@ function showSafeMessageBox(options) {
 
 function checkForUpdates(silent = false) {
   const currentVersion = app.getVersion();
+  // Microsoft Store (AppX/MSIX) builds are updated by the Store, never by Teamux itself.
+  if (!isSelfUpdateEnabled()) {
+    if (!silent) {
+      showSafeMessageBox({
+        type: 'info',
+        title: 'Teamux Updates',
+        message: `You are running Teamux v${currentVersion} from the Microsoft Store.`,
+        detail: 'Updates for this version are installed automatically by the Microsoft Store.'
+      });
+    }
+    return;
+  }
   const options = {
     hostname: 'api.github.com',
     path: '/repos/quietbytehq/Teamux/releases/latest',
@@ -661,7 +674,7 @@ function rebuildAppMenus() {
     alwaysOnTop,
     isLocked: () => isPrivacyLocked,
     togglePrivacyLock: triggerPrivacyLock,
-    checkForUpdates: () => checkForUpdates(false)
+    checkForUpdates: isSelfUpdateEnabled() ? () => checkForUpdates(false) : null
   });
 }
 
@@ -697,7 +710,7 @@ app.whenReady().then(async () => {
     createTray(mainWindow, openSettingsDialog, bringAllTeamuxWindowsToFront, {
       isLocked: () => isPrivacyLocked,
       togglePrivacyLock: triggerPrivacyLock,
-      checkForUpdates: () => checkForUpdates(false)
+      checkForUpdates: isSelfUpdateEnabled() ? () => checkForUpdates(false) : null
     });
     rebuildAppMenus();
 

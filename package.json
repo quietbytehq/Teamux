@@ -15,7 +15,7 @@
   "scripts": {
     "start": "electron . --no-sandbox",
     "lint": "node scripts/lint.js",
-    "test": "node --test test/unit.test.js test/canary.test.js",
+    "test": "node --test test/unit.test.js test/canary.test.js test/distribution.test.js",
     "test:smoke": "electron --no-sandbox test/electron-smoke.test.js",
     "test:live": "electron --no-sandbox test/teams-live-check.js",
     "test:app-log": "node scripts/app-log-check.js",
@@ -28,7 +28,8 @@
     "dist:appimage": "electron-builder --linux AppImage",
     "dist:tar": "electron-builder --linux tar.gz",
     "dist:snap": "electron-builder --linux snap",
-    "dist:pacman": "electron-builder --linux pacman"
+    "dist:pacman": "electron-builder --linux pacman",
+    "dist:appx": "electron-builder --win appx --x64 --publish never"
   },
   "keywords": [
     "teams",

@@ -167,13 +167,13 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
     {
       label: 'Help',
       submenu: [
-        {
-          label: 'Check for Updates...',
-          click: () => {
-            if (typeof checkForUpdates === 'function') checkForUpdates();
-          }
-        },
-        { type: 'separator' },
+        ...(typeof checkForUpdates === 'function' ? [
+          {
+            label: 'Check for Updates...',
+            click: () => checkForUpdates()
+          },
+          { type: 'separator' }
+        ] : []),
         {
           label: 'QuietByte GitHub Repository',
           click: async () => {
