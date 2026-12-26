@@ -9,17 +9,25 @@ const path = require('node:path');
 const { KNOWN_CANARY_FEATURES, isKnownCanaryFeature, createCanaryLogger } = require('../src/main/canary');
 
 const PRELOAD_PATH = path.join(__dirname, '../src/preload/teams-preload.js');
-const PRELOAD_SRC = fs.readFileSync(PRELOAD_PATH, 'utf8');
+// Normalise line endings: a Windows checkout (core.autocrlf) turns LF into CRLF.
+const normaliseEol = (text) => text.replace(/\r\n?/g, '\n');
+const PRELOAD_SRC = normaliseEol(fs.readFileSync(PRELOAD_PATH, 'utf8'));
 
 // The factory lives in the sandboxed preload (which cannot require local modules), so extract it by its markers.
-function loadCanaryFactory() {
-  const match = PRELOAD_SRC.match(/\/\/ BEGIN teamux-selector-canary\n([\s\S]*?)\/\/ END teamux-selector-canary/);
+function loadCanaryFactory(source = PRELOAD_SRC) {
+  const match = normaliseEol(source).match(/\/\/ BEGIN teamux-selector-canary\n([\s\S]*?)\/\/ END teamux-selector-canary/);
   assert.ok(match, 'selector canary markers not found in teams-preload.js');
   // eslint-disable-next-line no-new-func
   return new Function(`${match[1]}\nreturn createTeamuxSelectorCanary;`)();
 }
 
 const createTeamuxSelectorCanary = loadCanaryFactory();
+
+test('canary factory is found in a CRLF (Windows checkout) copy of the preload too', () => {
+  const crlfFactory = loadCanaryFactory(PRELOAD_SRC.replace(/\n/g, '\r\n'));
+  const c = crlfFactory({ checks: [{ id: 'w', graceMs: 0, isExpected: () => true, isFound: () => false }] });
+  assert.deepEqual(c.tick(), ['w']);
+});
 
 function makeClock() {
   let t = 0;
