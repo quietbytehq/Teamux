@@ -63,6 +63,7 @@ class SettingsStore {
       pinLockoutUntil: 0,
       sharedPcMode: false,
       autoUpdateCheck: true,
+      cookiesReencrypted: false,
       loudRingAlert: false,
       studio: Object.assign({}, this.defaultStudio),
       configVersion: 4

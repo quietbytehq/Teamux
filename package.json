@@ -21,6 +21,7 @@
     "test:lock": "electron --no-sandbox test/privacy-lock-electron.test.js",
     "test:lock:sandbox": "electron test/privacy-lock-electron.test.js",
     "test:fuses": "node scripts/check-fuses.js",
+    "test:cookies": "node scripts/check-cookie-encryption.js",
     "test:live": "electron --no-sandbox test/teams-live-check.js",
     "test:app-log": "node scripts/app-log-check.js",
     "pack": "electron-builder --dir",

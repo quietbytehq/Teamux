@@ -70,6 +70,8 @@ jobs:
         run: npx electron-builder --win msi nsis portable zip --x64 --publish never
       - name: Check fuses in Teamux.exe
         run: node scripts/check-fuses.js dist/win-unpacked/Teamux.exe
+      - name: Check that a sign-in saved by an older version is encrypted on disk
+        run: node scripts/check-cookie-encryption.js dist/win-unpacked Teamux.exe
 
       - name: Smoke test Teamux.exe
         shell: pwsh
@@ -138,6 +140,8 @@ jobs:
         run: npx electron-builder --linux AppImage deb pacman tar.gz --x64 --publish never
       - name: Check fuses
         run: node scripts/check-fuses.js dist/linux-unpacked/teamux
+      - name: Check that a sign-in saved by an older version is encrypted on disk
+        run: xvfb-run -a node scripts/check-cookie-encryption.js dist/linux-unpacked teamux --no-sandbox
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-linux

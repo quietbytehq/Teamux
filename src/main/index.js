@@ -14,6 +14,7 @@ const { buildAppMenu } = require('./menu');
 const { getUpdateMethod } = require('./distribution');
 const { createUpdater } = require('./updater');
 const { PrivacyLock } = require('./privacy-lock');
+const { reencryptCookies } = require('./cookie-upgrade');
 const { NEW_PIN_REGEX } = require('./pin');
 const { createCanaryLogger } = require('./canary');
 
@@ -722,6 +723,13 @@ app.whenReady().then(async () => {
       // Remove anything saved before this mode was switched on, and the previous person's PIN.
       if (store.hasPrivacyPin()) store.setPrivacyPin('');
       await wipeSessions(persistedSessions());
+    } else if (app.isPackaged && store.get('cookiesReencrypted', false) !== true) {
+      // Once, before Teams loads: encrypt the sign-in saved by versions before 2.3.
+      for (const ses of persistedSessions()) {
+        const result = await reencryptCookies(ses);
+        console.log(`[Teamux] Saved cookies encrypted: ${result.rewritten}, removed: ${result.dropped}`);
+      }
+      store.set('cookiesReencrypted', true);
     }
     const initialDeepLink = resolveSafeTeamsLaunchUrl(process.argv);
     await createMainWindow(initialDeepLink);
