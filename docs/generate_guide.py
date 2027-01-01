@@ -9,12 +9,12 @@ import sys
 import base64
 import subprocess
 
-DOCS_DIR = "/home/faisal/projects/quietbyte/Teamux/docs"
-ICON_PATH = "/home/faisal/projects/quietbyte/Teamux/assets/icon.png"
+DOCS_DIR = os.path.expanduser("~/projects/quietbyte/Teamux/docs")
+ICON_PATH = os.path.expanduser("~/projects/quietbyte/Teamux/assets/icon.png")
 HTML_OUTPUT = os.path.join(DOCS_DIR, "Teamux_User_Guide_v2.0.0.html")
 PDF_OUTPUT = os.path.join(DOCS_DIR, "Teamux_User_Guide_v2.0.0.pdf")
-USER_PDF_COPY = "/home/faisal/Teamux_User_Guide_v2.0.0.pdf"
-GAMES_PDF_COPY = "/home/faisal/Games/Teamux_User_Guide_v2.0.0.pdf"
+USER_PDF_COPY = os.path.expanduser("~/Teamux_User_Guide_v2.0.0.pdf")
+GAMES_PDF_COPY = os.path.expanduser("~/Games/Teamux_User_Guide_v2.0.0.pdf")
 
 with open(ICON_PATH, "rb") as f:
     icon_b64 = base64.b64encode(f.read()).decode("utf-8")
@@ -434,6 +434,6 @@ if res.returncode != 0:
 print(f"PDF successfully rendered to: {PDF_OUTPUT}")
 subprocess.run(["cp", PDF_OUTPUT, USER_PDF_COPY], check=True)
 print(f"Copied PDF to: {USER_PDF_COPY}")
-if os.path.exists("/home/faisal/Games"):
+if os.path.exists(os.path.expanduser("~/Games")):
     subprocess.run(["cp", PDF_OUTPUT, GAMES_PDF_COPY], check=True)
     print(f"Copied PDF to: {GAMES_PDF_COPY}")
