@@ -67,6 +67,7 @@ jobs:
       - name: Privacy Lock and Shared PC mode test (sandbox ON)
         run: npm run test:lock:sandbox
       - name: Build MSI, Setup, Portable and Zip
+        shell: bash # PowerShell would split "-c.extraMetadata" at the dot
         run: npx electron-builder --win msi nsis portable zip --x64 --publish never -c.extraMetadata.buildCommit=${{ github.sha }}
       - name: Check fuses in Teamux.exe
         run: node scripts/check-fuses.js dist/win-unpacked/Teamux.exe
