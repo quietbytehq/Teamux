@@ -43,7 +43,7 @@ if (!phase) {
     new Response(FAKE_TEAMS, { headers: { 'content-type': 'text/html' } })));
   require('../src/main/index.js');
 
-  const mainWin = () => BrowserWindow.getAllWindows().find((w) => w.getTitle() !== 'Teamux Preferences');
+  const mainWin = () => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().endsWith('settings.html') && !w.getParentWindow());
   const lockContents = () => webContents.getAllWebContents().filter((c) => c.getURL().endsWith('/lock.html'));
   const waitFor = async (fn, what) => {
     for (let i = 0; i < 100; i++) { const v = await fn(); if (v) return v; await sleep(100); }
@@ -84,8 +84,13 @@ if (!phase) {
       assert.equal((await saveSettings(w, { privacyPin: '999999', currentPin: '000000' })).error, 'pin-wrong');
       assert.equal((await saveSettings(w, { clearPrivacyPin: true })).error, 'pin-wrong', 'removing needs the PIN');
 
-      menuItem('Privacy Lock Screen').click();
-      const lock = await lockShown();
+      // The visible Lock button, pressed with a real mouse click.
+      const spot = await waitFor(() => mainWin().webContents.executeJavaScript(`(() => {
+        const b = document.getElementById('teamux-lock-now'); if (!b) return null;
+        const r = b.getBoundingClientRect(); const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+        return document.elementFromPoint(x, y) === b ? { x, y } : null; })()`), 'Lock button');
+      for (const type of ['mouseDown', 'mouseUp']) mainWin().webContents.sendInputEvent({ type, button: 'left', clickCount: 1, ...spot });
+      await lockShown();
       await sleep(500);
       const teams = mainWin().webContents;
       assert.ok(!BrowserWindow.getAllWindows().some((x) => x.webContents.getURL().endsWith('settings.html')), 'settings closed');
@@ -102,9 +107,11 @@ if (!phase) {
 
       // A script on the Teams page cannot see or remove the lock, or check PINs.
       const probe = await teams.executeJavaScript(`({
-        overlay: !!document.querySelector('[id*="lock"]'), pinApi: 'verifyPrivacyPin' in (window.teamuxBridge || {}), lockApi: typeof window.lockAPI })`);
+        overlay: !!document.getElementById('teamux-privacy-lock'), pinApi: 'verifyPrivacyPin' in (window.teamuxBridge || {}), lockApi: typeof window.lockAPI })`);
       assert.deepEqual(probe, { overlay: false, pinApi: false, lockApi: 'undefined' });
-      await teams.executeJavaScript('document.body.innerHTML = ""; window.focus(); 1');
+      await teams.executeJavaScript('teamuxBridge.lockNow(); document.body.innerHTML = ""; window.focus(); 1');
+      await sleep(200);
+      assert.equal(lockContents().length, 1, 'the button never unlocks');
 
       // Keys aimed at the covered page do not arrive.
       for (const k of ['a', 'F5', 'F12', 'Tab']) press(teams, k);

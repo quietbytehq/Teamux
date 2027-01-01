@@ -44,6 +44,8 @@ if (IS_TEAMS_ALLOWED_HOST) {
       }
     },
     setCallActive: (isActive) => ipcRenderer.send('call-state-changed', Boolean(isActive)),
+    // Can only lock. Unlocking happens on the lock screen, which this page cannot reach.
+    lockNow: () => ipcRenderer.send('privacy-lock-now'),
     saveStudioSettings: (partial) => ipcRenderer.invoke('save-studio-settings', partial),
     onCallStateSync: (cb) => {
       if (typeof cb === 'function') ipcRenderer.on('call-state-sync', (_ev, active) => cb(Boolean(active)));
@@ -1604,6 +1606,9 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
       .teamux-swatch-dot { width:12px; height:12px; border-radius:50%; border:1px solid rgba(255,255,255,0.25); }
       .teamux-theme-badge { font-size:9px; font-weight:700; padding:1px 5px; border-radius:10px; background:#4f46e5; color:#fff; margin-left:3px; }
       .teamux-studio-pill { display:flex; background:rgba(30,27,75,0.94); border:1px solid #818cf8; color:#fff; padding:8px 14px; border-radius:24px; align-items:center; gap:6px; cursor:pointer; box-shadow:0 4px 16px rgba(0,0,0,0.5); font-size:13px; font-weight:600; }
+      .teamux-lock-now { display:flex; align-items:center; gap:6px; margin:0 0 8px auto; padding:8px 14px; border-radius:24px; cursor:pointer; background:rgba(24,24,28,0.94); border:1px solid #71717a; color:#fff; box-shadow:0 4px 16px rgba(0,0,0,0.5); font-family:inherit; font-size:13px; font-weight:600; line-height:1.2; }
+      .teamux-lock-now:hover { background:#3f3f46; }
+      .teamux-lock-now:focus-visible { outline:2px solid #a5b4fc; outline-offset:2px; }
       .teamux-hint-box { font-size:11px; color:#94a3b8; background:rgba(30,41,59,0.5); border:1px solid rgba(51,65,85,0.6); border-radius:6px; padding:6px 8px; line-height:1.35; }
       .teamux-select { width:100%; background:#24242a; border:1px solid #3f3f46; color:#f4f4f5; padding:6px 10px; border-radius:6px; font-size:12px; cursor:pointer; }
       .teamux-network-dashboard { background:rgba(24,24,27,0.75); border:1px solid rgba(63,63,70,0.5); border-radius:8px; padding:9px; display:flex; flex-direction:column; gap:7px; }
@@ -1888,6 +1893,15 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
 
     card.appendChild(body);
     container.appendChild(card);
+
+    const lockNowBtn = document.createElement('button');
+    lockNowBtn.id = 'teamux-lock-now';
+    lockNowBtn.className = 'teamux-lock-now';
+    lockNowBtn.type = 'button';
+    lockNowBtn.textContent = '🔒 Lock';
+    lockNowBtn.title = 'Hide Teams while you are away (Ctrl+L). Calls keep running.';
+    lockNowBtn.addEventListener('click', () => window.teamuxBridge?.lockNow());
+    container.appendChild(lockNowBtn);
 
     const pill = document.createElement('div');
     pill.id = 'teamux-studio-pill';

@@ -23,7 +23,7 @@
 
 - 🔐 **Encrypted sign-in:** session cookies are encrypted with your operating system's key store. Released builds have no Developer Tools, remote debugging or Node.js command line.
 - 🏫 **Shared PC mode:** the sign-in stays in memory and is gone when Teamux closes, even after a power cut.
-- 🔒 **New Privacy Lock:** runs outside the Teams page, stays locked after Teamux is closed or killed, uses a 6 to 12 digit PIN and makes wrong guesses wait.
+- 🔒 **New Privacy Lock:** a **Lock** button at the bottom right of the window (or `Ctrl+L`). It runs outside the Teams page, stays locked after Teamux is closed or killed, uses a 6 to 12 digit PIN and makes wrong guesses wait.
 - 🔄 **Updates:** the Windows Setup version and the AppImage download and install updates after asking you; other downloads tell you when a new version exists. Microsoft Store and Snap versions are updated by their store.
 - 🛰️ **Network Guardian for satellite links:** long distance alone no longer lowers video quality, quality drops one step at a time, and it always works its way back up. Shared screens stay readable.
 - 🖥️ **Screen sharing:** computer sound is shared only if you tick the box.

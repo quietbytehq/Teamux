@@ -42,7 +42,7 @@ async function init() {
   hasPin = state.hasPin;
   pin.hidden = !hasPin;
   forgot.hidden = !hasPin;
-  hint.textContent = hasPin ? 'Enter your PIN to continue.' : 'The screen is hidden. Calls keep running.';
+  hint.textContent = hasPin ? 'Enter your PIN to continue.' : 'Anyone can open this. To ask for a PIN, set one in File > Preferences / Settings.';
   if (state.retryAfterMs > 0) startWait(state.retryAfterMs);
   else (hasPin ? pin : unlock).focus();
 }

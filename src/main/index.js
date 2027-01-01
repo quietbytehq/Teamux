@@ -989,6 +989,11 @@ ipcMain.handle('save-studio-settings', (event, partialStudio) => {
   return updated;
 });
 
+// IPC: the Lock button in the Teams window. It can only lock, never unlock.
+ipcMain.on('privacy-lock-now', (event) => {
+  if (isAuthorizedTeamsSender(event)) privacyLock.lock();
+});
+
 // IPC: Reset window position
 ipcMain.on('reset-window-position', (event) => {
   if (!isAuthorizedTeamsSender(event) || privacyLock.isLocked()) return;
