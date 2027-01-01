@@ -108,7 +108,7 @@ function createTeamuxNetworkGuardian() {
     badStreak = severeStreak = goodScore = 0;
   };
 
-  const sample = ({ rtt = 0, loss = 0, bwe = 0 } = {}, maxTier = '720p') => {
+  const sample = ({ rtt = 0, loss = 0, bwe = 0, limited = false } = {}, maxTier = '720p') => {
     const ceiling = Math.max(0, TIERS.indexOf(maxTier));
     if (tier > ceiling) moveTo(ceiling);
 
@@ -117,7 +117,9 @@ function createTeamuxNetworkGuardian() {
       if (delays.length > DELAY_WINDOW) delays.shift();
     }
     const extraDelay = delays.length ? median(delays.slice(-3)) - Math.min(...delays) : 0;
-    const starved = bwe > 0 && bwe < MIN_BPS[TIERS[tier]];
+    // The estimate stays near its 300 kbps starting value while little is sent (camera off, or nobody
+    // else in the meeting). It counts only when the encoder says bandwidth is holding the video back.
+    const starved = limited && bwe > 0 && bwe < MIN_BPS[TIERS[tier]];
     const severe = loss > 15 || extraDelay > 600;
     const bad = severe || starved || loss > 6 || extraDelay > 250;
     const noisy = loss > 2 || extraDelay > 100;
@@ -301,9 +303,9 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
   // 1. Studio Camera, Audio & Away Slate State
   // -------------------------------------------------------------
   const studioState = {
-    beautyEnabled: true,
+    beautyEnabled: false,
     beautyLevel: 65,
-    studioLightEnabled: true,
+    studioLightEnabled: false,
     vignetteEnabled: false,
     mirrorCamera: false,
     awaySlateActive: false,
@@ -918,6 +920,7 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
     audioFirstEngaged: false,
     networkQuality: 'good',
     limitNotApplied: false,
+    bandwidthLimited: false,
     activePeerConnections: new Set(),
     activeSenders: new Set()
   };
@@ -1046,7 +1049,7 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
       applyQualityTier(ceiling);
       return;
     }
-    const verdict = networkGuardian.sample({ rtt, loss: lossPct, bwe }, ceiling);
+    const verdict = networkGuardian.sample({ rtt, loss: lossPct, bwe, limited: networkState.bandwidthLimited }, ceiling);
     networkState.networkQuality = verdict.quality;
     applyQualityTier(verdict.tier);
   }
@@ -1084,6 +1087,7 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
     let maxRtt = 0;
     let maxLoss = 0;
     let estimatedBps = 0;
+    let bandwidthLimited = false;
 
     for (const pc of networkState.activePeerConnections) {
       try {
@@ -1103,6 +1107,9 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
               estimatedBps = Math.max(estimatedBps, report.availableOutgoingBitrate);
             }
           }
+          if (report.type === 'outbound-rtp' && report.kind === 'video' && report.qualityLimitationReason === 'bandwidth') {
+            bandwidthLimited = true;
+          }
           if (report.type === 'remote-inbound-rtp' && report.kind === 'video') {
             if (typeof report.fractionLost === 'number') {
               const lossPct = Math.round(report.fractionLost * 100);
@@ -1121,6 +1128,7 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
     networkState.currentRtt = maxRtt;
     networkState.currentLoss = maxLoss;
     networkState.currentBitrate = estimatedBps;
+    networkState.bandwidthLimited = bandwidthLimited;
 
     // F1: Accumulate estimated MB saved when below 720p (2.0 Mbps)
     const activeProfile = QUALITY_PROFILES[networkState.currentTier] || QUALITY_PROFILES['720p'];
@@ -1223,7 +1231,14 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
         return registerStream(audioStream);
       }
 
-      const rawStream = await origGetUserMedia.call(this || navigator.mediaDevices, constraints);
+      const openCamera = () => origGetUserMedia.call(this || navigator.mediaDevices, constraints);
+      const rawStream = await openCamera().catch(async (err) => {
+        // The camera may still be closing after its last use (or another app just released it).
+        if (!err || !['NotReadableError', 'AbortError'].includes(err.name)) throw err;
+        console.warn(`[Teamux Camera] ${err.name}: ${err.message}. Trying once more.`);
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        return openCamera();
+      });
       const rawVideoTrack = rawStream.getVideoTracks()[0];
       if (!rawVideoTrack) return registerStream(rawStream);
 
@@ -1260,7 +1275,7 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
       try { await video.play(); } catch (_) {}
 
       const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+      const ctx = canvas.getContext('2d', { alpha: false });
       const initProfile = QUALITY_PROFILES[networkState.currentTier] || QUALITY_PROFILES['720p'];
       canvas.width = Math.min(initProfile.width, rawVideoTrack.getSettings()?.width || 1280);
       canvas.height = Math.min(initProfile.height, rawVideoTrack.getSettings()?.height || 720);
@@ -2966,7 +2981,9 @@ function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
     window.addEventListener('DOMContentLoaded', initTopFrameOnDomReady);
   }
 
-  window.addEventListener('beforeunload', stopAllStreams);
+  // Not "beforeunload": that also fires when the user then decides to stay, and it used to switch the
+  // camera and microphone off in the middle of the meeting.
+  window.addEventListener('pagehide', stopAllStreams);
 }
 
 // Execute page-world hook only on authorized Teams origins

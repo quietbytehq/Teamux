@@ -321,7 +321,9 @@ async function signOutEverywhere() {
     if (win && !win.isDestroyed() && win !== mainWindow) win.destroy();
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
+    isUnloadAllowed = true;
     await mainWindow.loadURL('about:blank').catch(() => {});
+    isUnloadAllowed = false;
     const current = mainWindow.webContents.session;
     if (!list.includes(current)) list.push(current);
   }
@@ -363,6 +365,7 @@ function checkForUpdates() {
 const menuUpdateCheck = areUpdatesOffered ? checkForUpdates : null;
 
 let lastUserInput = 0;
+let isUnloadAllowed = false; // true while signing out, when Teams must not stop the page from leaving
 
 function attachNavigationSecurity(win) {
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -406,6 +409,33 @@ function attachNavigationSecurity(win) {
   win.webContents.on('will-attach-webview', (event) => {
     event.preventDefault();
     console.warn('[Teamux Security] Blocked unauthorized webview attachment.');
+  });
+
+  // Teams asks "are you sure?" when a page with an open meeting is closed or reloaded. Electron shows
+  // nothing by itself: without this the window just stays open and is later reported as frozen.
+  win.webContents.on('will-prevent-unload', (event) => {
+    if (isUnloadAllowed) {
+      event.preventDefault(); // here this means: leave anyway
+      return;
+    }
+    if (win === mainWindow && !app.isQuitting && store.get('closeToTray', false)) {
+      win.hide(); // closing only hides Teamux, so the meeting continues
+      return;
+    }
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question',
+      title: 'Leave Teams?',
+      message: 'A meeting or call may still be open.',
+      detail: 'If you leave, it ends on this computer.',
+      buttons: ['Stay', 'Leave'],
+      defaultId: 0,
+      cancelId: 0
+    });
+    if (choice === 1) {
+      event.preventDefault();
+    } else {
+      cancelQuit();
+    }
   });
 
   // While locked, no key press reaches the covered page.
@@ -457,6 +487,13 @@ function registerChildWindow(childWindow, iconPath) {
   childWindow.on('closed', () => {
     allActiveWindows.delete(childWindow);
   });
+}
+
+function doesPageAnswer(contents, timeoutMs = 4000) {
+  return Promise.race([
+    contents.executeJavaScript('true').catch(() => false),
+    new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs))
+  ]);
 }
 
 async function createMainWindow(initialDeepLinkUrl = null) {
@@ -544,7 +581,9 @@ async function createMainWindow(initialDeepLinkUrl = null) {
     }
   });
 
-  mainWindow.on('unresponsive', () => {
+  mainWindow.on('unresponsive', async () => {
+    // Electron also reports this five seconds after a close that the page or the user cancelled.
+    if (!mainWindow || mainWindow.isDestroyed() || await doesPageAnswer(mainWindow.webContents)) return;
     console.warn('[Teamux] Window became unresponsive.');
     showSafeMessageBox({
       type: 'warning',
@@ -769,6 +808,13 @@ app.whenReady().then(async () => {
 });
 
 let quitTimeout = null;
+
+// The user chose to stay: Teamux is not quitting any more.
+function cancelQuit() {
+  app.isQuitting = false;
+  clearTimeout(quitTimeout);
+  quitTimeout = null;
+}
 
 app.on('before-quit', () => {
   app.isQuitting = true;

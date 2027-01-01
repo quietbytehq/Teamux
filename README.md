@@ -28,7 +28,8 @@
 - 🛰️ **Network Guardian for satellite links:** long distance alone no longer lowers video quality, quality drops one step at a time, and it always works its way back up. Shared screens stay readable.
 - 🖥️ **Screen sharing:** computer sound is shared only if you tick the box.
 - 🧰 **For IT:** [a settings file](docs/IT_SETTINGS.md) for managed computers, and [checksums and build attestations](SECURITY.md#checking-a-download) for every download.
-- 🐛 **Fixed:** switching the account profile closed Teamux.
+- 🐛 **Fixed:** switching the account profile closed Teamux. Closing Teamux during a meeting now asks first, instead of stopping the camera and later claiming that Teams is not responding. Screen sharing on Wayland asks only once.
+- 📷 **Camera effects start switched off.** Turn on Beauty Filter or Studio Lighting in Studio if you want them. Your saved choices are kept.
 
 **When you update:** a 4-digit PIN keeps working; a new PIN needs at least 6 digits. On Linux you may have to sign in again once.
 

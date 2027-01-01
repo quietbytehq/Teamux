@@ -24,9 +24,9 @@ class SettingsStore {
     this.policy = loadPolicy();
     this.defaultStudio = {
       theme: 'default',
-      beautyEnabled: true,
+      beautyEnabled: false, // effects are a choice: the camera starts unchanged
       beautyLevel: 65,
-      studioLightEnabled: true,
+      studioLightEnabled: false,
       vignetteEnabled: false,
       mirrorCamera: false,
       grayscaleEnabled: false,

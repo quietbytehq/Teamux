@@ -20,7 +20,7 @@ if (!phase) {
   // Parent: run each phase in its own process against one profile, like quitting and reopening Teamux.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'teamux-lock-'));
   let failed = false;
-  for (const name of ['set-and-lock', 'after-kill', 'forgot', 'shared-on', 'shared-after']) {
+  for (const name of ['meeting-close', 'set-and-lock', 'after-kill', 'forgot', 'shared-on', 'shared-after']) {
     const args = process.argv.slice(1).filter((a) => a.startsWith('--'));
     const r = spawnSync(process.execPath, [...args, __filename], {
       env: Object.assign({}, process.env, { LOCK_TEST_PHASE: name, LOCK_TEST_DIR: dir }), encoding: 'utf8', timeout: 60000
@@ -34,6 +34,7 @@ if (!phase) {
   app.exit(failed ? 1 : 0);
 } else {
   app.setPath('userData', process.env.LOCK_TEST_DIR);
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream');
   const { dialog } = require('electron');
   const dialogs = [];
   let dialogAnswer = 0;
@@ -76,6 +77,42 @@ if (!phase) {
   const hasCookie = async (ses) => (await ses.cookies.get({ name: 'auth' })).length > 0;
 
   const phases = {
+    // Closing during a meeting: Teams objects, the user decides, and staying must not harm the call.
+    async 'meeting-close'() {
+      await teamsLoaded();
+      const w = mainWin();
+      const wc = w.webContents;
+      let answer = 0;
+      const asked = [];
+      dialog.showMessageBoxSync = (...a) => { asked.push(a.at(-1).title); return answer; };
+      const startMeeting = async () => {
+        await wc.executeJavaScript(`(async () => {
+          window.cam = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+          addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x'; });
+        })()`, true);
+      };
+      const live = () => wc.executeJavaScript(`cam.getTracks().length === 2 && cam.getTracks().every((t) => t.readyState === 'live')`);
+      await startMeeting();
+      for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, button: 'left', clickCount: 1, x: 300, y: 300 });
+      await sleep(300);
+
+      w.close();
+      await sleep(7000); // Electron used to report "unresponsive" five seconds later
+      assert.deepEqual(asked, ['Leave Teams?']);
+      assert.equal(dialogs.length, 0, `no false "not responding" message: ${JSON.stringify(dialogs)}`);
+      assert.ok(!w.isDestroyed(), 'Stay keeps the window');
+      assert.ok(await live(), 'camera and microphone keep running after Stay');
+
+      app.quit();
+      await sleep(2500); // the forced exit after 1.5 s must be cancelled too
+      assert.equal(asked.length, 2);
+      assert.ok(await live(), 'Ctrl+Q and Stay keeps the meeting');
+
+      answer = 1;
+      const closed = new Promise((r) => w.once('closed', r));
+      w.close();
+      await closed;
+    },
     async 'set-and-lock'() {
       await teamsLoaded();
       let w = await openSettings();

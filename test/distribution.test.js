@@ -40,3 +40,16 @@ test('only the Setup installer and the AppImage install updates themselves', () 
   assert.strictEqual(getUpdateMethod({ platform: 'linux', env: {} }), 'manual', 'deb, pacman, tar.gz');
   assert.strictEqual(getUpdateMethod({ platform: 'linux', env: { APPIMAGE: '/x' } }, { isPackaged: false }), 'manual');
 });
+
+test('screen sharing on Wayland does not ask twice', () => {
+  const originalLoad = require('node:module')._load;
+  require('node:module')._load = (name, ...rest) => (name === 'electron' ? {} : originalLoad(name, ...rest));
+  const { alreadyChosenSource } = require('../src/main/media-handler');
+  require('node:module')._load = originalLoad;
+  const win = { id: 'window:5:0' };
+  const way = { WAYLAND_DISPLAY: 'wayland-0' };
+  assert.strictEqual(alreadyChosenSource([win], way, 'linux'), win, 'a window choice counts too');
+  assert.strictEqual(alreadyChosenSource([win, { id: 'screen:0:0' }], way, 'linux'), null);
+  assert.strictEqual(alreadyChosenSource([win], {}, 'linux'), null, 'X11 shows the Teamux picker');
+  assert.strictEqual(alreadyChosenSource([win], way, 'win32'), null);
+});

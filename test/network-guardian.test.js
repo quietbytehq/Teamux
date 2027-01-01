@@ -32,7 +32,8 @@ function createLink({ rtt, jitter = 0, baseLoss = 0, capacity, seed = 7 }) {
     return {
       rtt: rtt + rand() * jitter + (overload ? 400 : 0),
       loss: baseLoss * (0.5 + rand()) + (overload ? 12 : 0),
-      bwe: link.estimate
+      bwe: link.estimate,
+      limited: link.estimate < CAP[tier]
     };
   };
   return link;
@@ -111,4 +112,11 @@ test('metered mode never goes above 360p, and reset starts a new call at full qu
 
 test('the lock screen and PIN check are not part of the Teams page', () => {
   assert.ok(!/verifyPrivacyPin|teamux-privacy-lock|hasPrivacyPin/.test(source));
+});
+
+test('alone in a meeting: a low starting estimate does not lower the camera quality', () => {
+  const guardian = createGuardian();
+  for (let i = 0; i < 100; i++) {
+    assert.equal(guardian.sample({ rtt: 60, loss: 0, bwe: 300000, limited: false }).tier, '720p');
+  }
 });
