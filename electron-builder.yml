@@ -9,6 +9,7 @@ files:
   - "src/**/*"
   - "assets/**/*"
   - "package.json"
+  - "!assets/appx/**"
   - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
   - "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
 
@@ -56,6 +57,9 @@ win:
     - target: zip
       arch:
         - x64
+    - target: appx
+      arch:
+        - x64
   icon: assets/icon.ico
 
 msi:
@@ -71,6 +75,24 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Teamux
+
+appx:
+  # Microsoft Store (MSIX/AppX) package. Identity values come from Partner Center
+  # and must match it exactly. Left unsigned: Microsoft signs it at certification.
+  artifactName: "${name}-v${version}-windows-store-${arch}.${ext}"
+  identityName: QuietByteHQ.Teamux
+  publisher: CN=68A22DCF-856A-47F9-BCC7-AE6402326712
+  publisherDisplayName: QuietByteHQ
+  displayName: Teamux
+  applicationId: Teamux
+  backgroundColor: transparent
+  languages:
+    - en-US
+  setBuildNumber: false   # package version = <version>.0, as the Store requires
+  capabilities:
+    - internetClient
+    - microphone
+    - webcam
 
 portable:
   artifactName: "${name}-v${version}-windows-portable-${arch}.${ext}"
