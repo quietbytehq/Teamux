@@ -41,7 +41,7 @@ jobs:
         run: npm run lint && npm test
 
       - name: Build Microsoft Store package (.appx, x64)
-        run: npx electron-builder --win appx --x64 --publish never
+        run: npx electron-builder --win appx --x64 --publish never -c.extraMetadata.buildCommit=${{ github.sha }}
 
       - name: Check fuses in Teamux.exe
         run: node scripts/check-fuses.js dist/win-unpacked/Teamux.exe

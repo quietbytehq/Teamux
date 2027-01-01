@@ -205,3 +205,19 @@ test('start, launch and settings URLs accept only the three Teams web apps', () 
     assert.equal(isTeamsAppOrigin(url), false, `Expected rejected as a start URL: ${url}`);
   }
 });
+
+test('Teams static CDN is embeddable only, and lookalikes are refused', () => {
+  const url = 'https://teams.public.onecdn.static.microsoft/teams-modular-packages/x.html';
+  assert.equal(isFrameUrlAllowedForSubframe(url), true);
+  assert.equal(isTrustedOrigin(url), false, 'never a whole page');
+  assert.equal(isMediaPermissionOrigin(url), false, 'no camera or microphone');
+  for (const bad of ['https://static.microsoft/', 'https://other.static.microsoft/', 'https://public.onecdn.static.microsoft.evil.com/', 'https://evilpublic.onecdn.static.microsoft/', 'http://teams.public.onecdn.static.microsoft/']) {
+    assert.equal(isFrameUrlAllowedForSubframe(bad), false, bad);
+  }
+});
+
+test('only the Teams apps may keep the screen awake', () => {
+  assert.equal(checkPermissionAllowed('screen-wake-lock', 'https://teams.cloud.microsoft/'), true);
+  assert.equal(checkPermissionAllowed('screen-wake-lock', 'https://contoso.sharepoint.com/'), false);
+  assert.equal(checkPermissionAllowed('window-management', 'https://teams.cloud.microsoft/'), false);
+});

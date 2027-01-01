@@ -3,6 +3,11 @@
 
 const { app, Menu, BrowserWindow, shell, dialog } = require('electron');
 
+// Written into the packaged package.json by the build (see .github/workflows), so two builds of the
+// same version can be told apart.
+const { buildCommit } = require('../../package.json');
+const BUILD_LABEL = /^[0-9a-f]{7,40}$/.test(String(buildCommit || '')) ? ` (build ${buildCommit.slice(0, 7)})` : '';
+
 function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
   const {
     bringAllToFront,
@@ -194,7 +199,7 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
             dialog.showMessageBox(parentWin, {
               type: 'info',
               title: 'About Teamux',
-              message: `Teamux v${app.getVersion()} — Microsoft Teams for Linux & Windows`,
+              message: `Teamux v${app.getVersion()}${BUILD_LABEL} — Microsoft Teams for Linux & Windows`,
               detail: 'Developed by QuietByte (https://quietbytehq.uk)\nFeatures: Adaptive Network Guardian, Studio Camera, Themes, Low-Hardware Mode, and Hardened Isolation.\n\nUnofficial client. Not affiliated with Microsoft Corporation.'
             });
           }

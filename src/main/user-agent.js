@@ -37,6 +37,7 @@ const USER_AGENT_URL_PATTERNS = Object.freeze([
   '*://*.office365.com/*',
   '*://*.office.net/*',
   '*://*.msecnd.net/*',
+  '*://*.public.onecdn.static.microsoft/*',
   '*://*.microsoftazuread-sso.com/*',
   '*://*.msftidentity.com/*',
   '*://*.sharepoint.com/*',

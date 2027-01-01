@@ -67,7 +67,7 @@ jobs:
       - name: Privacy Lock and Shared PC mode test (sandbox ON)
         run: npm run test:lock:sandbox
       - name: Build MSI, Setup, Portable and Zip
-        run: npx electron-builder --win msi nsis portable zip --x64 --publish never
+        run: npx electron-builder --win msi nsis portable zip --x64 --publish never -c.extraMetadata.buildCommit=${{ github.sha }}
       - name: Check fuses in Teamux.exe
         run: node scripts/check-fuses.js dist/win-unpacked/Teamux.exe
       - name: Check that a sign-in saved by an older version is encrypted on disk
@@ -137,7 +137,7 @@ jobs:
       - run: npm ci
       # The snap is built and uploaded to the Snap Store separately.
       - name: Build AppImage, deb, pacman and tar.gz
-        run: npx electron-builder --linux AppImage deb pacman tar.gz --x64 --publish never
+        run: npx electron-builder --linux AppImage deb pacman tar.gz --x64 --publish never -c.extraMetadata.buildCommit=${{ github.sha }}
       - name: Check fuses
         run: node scripts/check-fuses.js dist/linux-unpacked/teamux
       - name: Check that a sign-in saved by an older version is encrypted on disk
