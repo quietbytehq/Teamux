@@ -46,9 +46,15 @@ jobs:
         if: success() || failure()
         run: npm test
 
-      - name: Electron smoke test (UA/Client Hints, error page, selector canary)
+      - name: Prepare the Chromium sandbox
+        run: |
+          node node_modules/electron/install.js
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+
+      - name: Electron smoke test, sandbox ON (UA/Client Hints, error page, selector canary)
         if: success() || failure()
-        run: xvfb-run -a npm run test:smoke
+        run: xvfb-run -a npm run test:smoke:sandbox
 
       - name: Live signed-out Teams check (unsupported-browser banner, new domains, load failures)
         if: success() || failure()

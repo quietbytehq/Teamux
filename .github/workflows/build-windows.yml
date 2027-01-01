@@ -1,44 +1,77 @@
-name: Build & Verify Windows Installers (MSI, NSIS, Portable, Zip)
+name: Release builds (Windows and Linux)
 
+# Branches and pull requests: build and test only, nothing is published.
+# Tag v*: also writes SHA256SUMS, records build attestations and uploads everything to a DRAFT
+# GitHub release. A person reviews the draft and presses Publish.
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'GitHub Release tag to attach Windows installer & builds to'
-        required: false
-        default: 'v2.0.0'
+  pull_request:
+    branches: [main]
   push:
+    branches:
+      - 'release/**'
     tags:
       - 'v*'
 
+# Every job can only read the code. The publish job alone gets more, and it runs no project code.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-builds-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run lint and unit tests
+      - run: npm ci
+      - name: Lint and unit tests
         run: npm run lint && npm test
+      - name: Known vulnerabilities (runtime and build tools)
+        run: npm audit --audit-level=moderate
+      - name: Tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - name: Prepare the Chromium sandbox and a virtual display
+        run: |
+          node node_modules/electron/install.js
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+          command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - name: Smoke test with the sandbox ON
+        run: xvfb-run -a npm run test:smoke:sandbox
+      - name: Privacy Lock and Shared PC mode test with the sandbox ON
+        run: xvfb-run -a npm run test:lock:sandbox
 
-      - name: Build Windows MSI, NSIS Setup, Portable, and Zip
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win msi nsis portable zip --publish never
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Lint and unit tests
+        run: npm run lint && npm test
+      - name: Privacy Lock and Shared PC mode test (sandbox ON)
+        run: npm run test:lock:sandbox
+      - name: Build MSI, Setup, Portable and Zip
+        run: npx electron-builder --win msi nsis portable zip --x64 --publish never
+      - name: Check fuses in Teamux.exe
+        run: node scripts/check-fuses.js dist/win-unpacked/Teamux.exe
 
-      - name: Smoke test Teamux.exe on Windows
+      - name: Smoke test Teamux.exe
         shell: pwsh
         run: |
           $exe = "dist\win-unpacked\Teamux.exe"
@@ -52,44 +85,102 @@ jobs:
             Start-Sleep -Milliseconds 500
             $proc.Refresh()
             if ($proc.HasExited) { break }
-            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
-              $hasWindow = $true
-              break
-            }
+            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) { $hasWindow = $true; break }
           }
           $alive = -not $proc.HasExited
-          Write-Host "Process alive: $alive, MainWindowHandle visible: $hasWindow, Title: $($proc.MainWindowTitle)"
+          Write-Host "Process alive: $alive, window: $hasWindow, title: $($proc.MainWindowTitle)"
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           $stdout = if (Test-Path "win-stdout.log") { Get-Content "win-stdout.log" -Raw } else { "" }
           $stderr = if (Test-Path "win-stderr.log") { Get-Content "win-stderr.log" -Raw } else { "" }
-          Write-Host "--- STDOUT ---`n$stdout"
-          Write-Host "--- STDERR ---`n$stderr"
+          Write-Host "--- STDOUT ---`n$stdout`n--- STDERR ---`n$stderr"
           if (-not $alive) { throw "Teamux.exe exited prematurely (ExitCode=$($proc.ExitCode))!" }
-          if (-not $hasWindow) { throw "Teamux.exe started but never opened a visible window (MainWindowHandle == 0)!" }
-          if ($stderr -match "UnhandledPromiseRejection|TypeError:|Fatal startup error") {
-            throw "Teamux.exe logged fatal runtime errors to stderr!"
-          }
-          Remove-Item -Recurse -Force $env:APPDATA, $env:LOCALAPPDATA -ErrorAction SilentlyContinue
-          Write-Host "Windows smoke test PASSED!"
+          if (-not $hasWindow) { throw "Teamux.exe never opened a visible window!" }
+          if ($stderr -match "UnhandledPromiseRejection|TypeError:|Fatal startup error") { throw "Teamux.exe logged fatal errors!" }
 
-      - name: List built Windows artifacts
+      - name: Install the Setup .exe silently and check what is installed
         shell: pwsh
-        run: Get-ChildItem dist\*.msi, dist\*.exe, dist\*.zip | Select-Object Name, Length
+        run: |
+          $setup = (Get-ChildItem dist\teamux-*-windows-setup-x64.exe | Select-Object -First 1).FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'teamux-nsis'
+          Start-Process -FilePath $setup -ArgumentList "/S", "/currentuser", "/D=$dir" -Wait
+          # The updater treats a copy as self-updating only when this file exists.
+          foreach ($f in 'Teamux.exe', 'Uninstall Teamux.exe', 'resources\app-update.yml') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "Missing after install: $f" }
+          }
+          if (-not (Test-Path dist\latest.yml)) { throw "latest.yml (update metadata) was not produced" }
+          Get-Content dist\latest.yml
 
-      - name: Archive build artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-installers
+          name: release-windows
+          if-no-files-found: error
           path: |
             dist/*.msi
             dist/*.exe
             dist/*.zip
+            dist/*.blockmap
+            dist/latest.yml
 
-      - name: Upload Windows MSI & Installers to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
-        shell: pwsh
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: sudo apt-get update && sudo apt-get install -y libarchive-tools
+      - run: npm ci
+      # The snap is built and uploaded to the Snap Store separately.
+      - name: Build AppImage, deb, pacman and tar.gz
+        run: npx electron-builder --linux AppImage deb pacman tar.gz --x64 --publish never
+      - name: Check fuses
+        run: node scripts/check-fuses.js dist/linux-unpacked/teamux
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-linux
+          if-no-files-found: error
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.pacman
+            dist/*.tar.gz
+            dist/latest-linux.yml
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [checks, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write       # create the draft release
+      id-token: write       # sign the attestation as this workflow
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: files
+      - name: Write SHA256SUMS
+        working-directory: files
         run: |
-          $files = Get-ChildItem "dist\teamux-*-windows-*.msi", "dist\teamux-*-windows-*.exe", "dist\teamux-*-windows-*.zip"
-          gh release upload $env:TAG $files.FullName --clobber
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+      - name: Attest that these files were built by this workflow from this commit
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: files/*
+      - name: Upload to a draft release (never replaces an existing file)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "Teamux $TAG" --notes "Draft. Add the release notes, then publish."
+          fi
+          gh release upload "$TAG" files/*

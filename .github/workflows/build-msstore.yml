@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - 'feat/msstore-*'
+      - 'release/**'
   pull_request:
     paths:
       - 'electron-builder.yml'
@@ -22,15 +23,13 @@ jobs:
   build-appx:
     runs-on: windows-latest
     steps:
-      # Keep LF line endings: test/canary.test.js (since v2.2.3) only matches LF source text.
-      - name: Use LF line endings for checkout
-        run: git config --global core.autocrlf false
-
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -43,6 +42,9 @@ jobs:
 
       - name: Build Microsoft Store package (.appx, x64)
         run: npx electron-builder --win appx --x64 --publish never
+
+      - name: Check fuses in Teamux.exe
+        run: node scripts/check-fuses.js dist/win-unpacked/Teamux.exe
 
       - name: Inspect AppxManifest (identity, version, capabilities, tiles)
         shell: pwsh
@@ -83,7 +85,7 @@ jobs:
           } finally { $zip.Dispose() }
 
       - name: Upload .appx artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: teamux-msstore-appx
           path: dist/*.appx
@@ -119,19 +121,3 @@ jobs:
           Get-Process -Name Teamux -ErrorAction SilentlyContinue | Stop-Process -Force
           Remove-AppxPackage $pkg.PackageFullName
           Write-Host "AppX smoke test PASSED (install + launch). Sign-in and meeting join are NOT tested here."
-
-  # Guard: the existing installers must still build with the new config.
-  existing-windows-targets:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-      - run: npm ci
-      - name: Build MSI, NSIS, Portable, Zip (no upload)
-        run: npx electron-builder --win msi nsis portable zip --x64 --publish never
-      - name: List outputs
-        shell: pwsh
-        run: Get-ChildItem dist\*.msi, dist\*.exe, dist\*.zip | Select-Object Name, Length
