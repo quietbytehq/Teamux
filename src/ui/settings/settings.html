@@ -15,6 +15,7 @@
     </header>
 
     <main class="settings-content">
+      <p id="managedNotice" class="field-hint" hidden>Some settings are managed by your IT department and cannot be changed here.</p>
       <section class="section">
         <h3>Teams Account &amp; Profile</h3>
         <div class="form-group">
@@ -84,15 +85,16 @@
       <section class="section">
         <h3>Privacy, Alerts &amp; System Tray</h3>
         <div class="form-group" style="margin-bottom: 10px;">
-          <label for="privacyPin">Privacy Lock 4-Digit PIN (Optional, for Ctrl+L):</label>
+          <label for="privacyPin">Privacy Lock PIN, 6 to 12 digits (optional, for Ctrl+L):</label>
           <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-            <input type="password" id="privacyPin" class="input" maxlength="4" placeholder="Enter 4-digit PIN (optional)" style="width: 240px;">
+            <input type="password" id="currentPin" class="input" inputmode="numeric" maxlength="12" placeholder="Current PIN" style="width: 150px; display:none;">
+            <input type="password" id="privacyPin" class="input" inputmode="numeric" maxlength="12" placeholder="New PIN (6 to 12 digits)" style="width: 240px;">
             <label id="clearPinLabel" style="display:none; font-size:12px; align-items:center; gap:5px; cursor:pointer;">
               <input type="checkbox" id="clearPrivacyPin">
               <span>Remove saved PIN</span>
             </label>
           </div>
-          <span id="privacyPinHint" class="field-hint">Stored securely using scrypt hashing (never readable as plaintext).</span>
+          <span id="privacyPinHint" class="field-hint">With a PIN set, Teamux stays locked even if it is closed and opened again.</span>
         </div>
         <div class="checkbox-group">
           <label>
@@ -127,7 +129,26 @@
       </section>
 
       <section class="section">
+        <h3>Shared Computers &amp; Sign-in</h3>
+        <div class="checkbox-group">
+          <label>
+            <input type="checkbox" id="sharedPcMode">
+            <span>Shared PC mode (sign out when Teamux closes)</span>
+          </label>
+          <span class="field-hint">The sign-in is kept in memory only and never saved on this computer. Turning this on signs you out now. Teamux cannot stay in the tray in this mode.</span>
+        </div>
+        <span id="signInProtection" class="field-hint"></span>
+      </section>
+
+      <section class="section">
         <h3>Updates &amp; Session</h3>
+        <div class="checkbox-group" id="autoUpdateGroup">
+          <label>
+            <input type="checkbox" id="autoUpdateCheck">
+            <span>Check GitHub for a new version once a day</span>
+          </label>
+        </div>
+        <span id="updateInfo" class="field-hint"></span>
         <div class="button-row" style="display:flex; gap:10px;">
           <button id="btnCheckUpdates" class="btn btn-secondary" type="button">Check for Updates</button>
           <button id="btnClearCache" class="btn btn-warning" type="button">Clear Cache &amp; Reset Session</button>

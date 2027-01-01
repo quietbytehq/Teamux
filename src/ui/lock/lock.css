@@ -1,0 +1,24 @@
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+[hidden] { display: none !important; }
+body {
+  display: flex; align-items: center; justify-content: center;
+  background: #101013; color: #f4f4f5; user-select: none;
+  font: 14px/1.45 system-ui, "Segoe UI", Ubuntu, sans-serif;
+}
+.card {
+  width: 320px; max-width: calc(100vw - 32px); padding: 28px 28px 20px; text-align: center;
+  background: #18181b; border: 1px solid #3f3f46; border-radius: 14px;
+}
+h1 { margin: 0 0 6px; font-size: 18px; }
+#hint { margin: 0 0 18px; color: #a1a1aa; }
+#pin {
+  width: 100%; padding: 10px; text-align: center; font-size: 20px; letter-spacing: 6px;
+  color: #fff; background: #27272a; border: 1px solid #52525b; border-radius: 8px;
+}
+#message { min-height: 20px; margin: 8px 0; color: #fca5a5; font-size: 13px; }
+button { font: inherit; cursor: pointer; }
+#unlock { width: 100%; padding: 10px; font-weight: 600; color: #fff; background: #4f46e5; border: 0; border-radius: 8px; }
+#unlock:disabled { opacity: .5; cursor: default; }
+.link { margin-top: 14px; padding: 4px; color: #a5b4fc; background: none; border: 0; font-size: 12px; }
+:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }

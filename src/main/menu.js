@@ -1,5 +1,5 @@
 // src/main/menu.js
-// Application menu configuration for Teamux v2.2.0
+// Application menu configuration for Teamux
 
 const { app, Menu, BrowserWindow, shell, dialog } = require('electron');
 
@@ -113,7 +113,7 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
         { role: 'zoomOut' },
         { type: 'separator' },
         { role: 'togglefullscreen' },
-        { type: 'separator' },
+        ...(app.isPackaged ? [] : [{ type: 'separator' },
         {
           label: 'Toggle Developer Tools',
           accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
@@ -122,7 +122,7 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
             const win = targetFocusedOrMain();
             if (win) win.webContents.toggleDevTools();
           }
-        }
+        }])
       ]
     },
     {

@@ -1,6 +1,23 @@
 appId: uk.quietbytehq.teamux
 productName: Teamux
 
+# Where the in-app updater looks. Also writes latest.yml / latest-linux.yml with SHA-512 hashes.
+# Builds always run with --publish never: uploads happen only in the release workflow.
+publish:
+  provider: github
+  owner: quietbytehq
+  repo: Teamux
+  releaseType: draft
+
+# Electron fuses, flipped in the shipped binary and checked by scripts/check-fuses.js.
+electronFuses:
+  runAsNode: false                              # ELECTRON_RUN_AS_NODE cannot turn Teamux into a Node shell
+  enableCookieEncryption: true                  # session cookies encrypted with the OS key store
+  enableNodeOptionsEnvironmentVariable: false   # NODE_OPTIONS ignored
+  enableNodeCliInspectArguments: false          # --inspect ignored
+  enableEmbeddedAsarIntegrityValidation: true   # Windows/macOS: refuse a modified app.asar
+  onlyLoadAppFromAsar: true
+
 directories:
   output: dist
   buildResources: assets
@@ -117,5 +134,4 @@ snap:
     - camera
     - audio-record
     - screen-inhibit-control
-    - network-bind
-    - removable-media
+    - password-manager-service   # OS keyring for cookie encryption; connect once by hand (see README)

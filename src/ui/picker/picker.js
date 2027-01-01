@@ -8,6 +8,8 @@ const tabWindows = document.getElementById('tab-windows');
 const grid = document.getElementById('sources-grid');
 const btnShare = document.getElementById('btn-share');
 const btnCancel = document.getElementById('btn-cancel');
+const shareAudio = document.getElementById('share-audio');
+const audioOption = document.getElementById('audio-option');
 
 // Setup event listeners
 tabScreens.addEventListener('click', () => switchTab('screens'));
@@ -21,7 +23,7 @@ btnCancel.addEventListener('click', () => {
 
 btnShare.addEventListener('click', () => {
   if (selectedSourceId && window.pickerAPI) {
-    window.pickerAPI.selectSource(selectedSourceId);
+    window.pickerAPI.selectSource(selectedSourceId, shareAudio.checked);
   }
 });
 
@@ -30,7 +32,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (window.pickerAPI) window.pickerAPI.cancel();
   } else if (e.key === 'Enter' && selectedSourceId) {
-    if (window.pickerAPI) window.pickerAPI.selectSource(selectedSourceId);
+    if (window.pickerAPI) window.pickerAPI.selectSource(selectedSourceId, shareAudio.checked);
   }
 });
 
@@ -99,7 +101,7 @@ function renderSources() {
     card.addEventListener('dblclick', () => {
       selectedSourceId = source.id;
       if (window.pickerAPI) {
-        window.pickerAPI.selectSource(source.id);
+        window.pickerAPI.selectSource(source.id, shareAudio.checked);
       }
     });
 
@@ -117,8 +119,9 @@ function renderSources() {
 
 // Receive sources from main process
 if (window.pickerAPI) {
-  window.pickerAPI.onSources((sources) => {
+  window.pickerAPI.onSources((sources, options) => {
     allSources = sources || [];
+    audioOption.hidden = !(options && options.audioRequested);
     renderSources();
   });
 }

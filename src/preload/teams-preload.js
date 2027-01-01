@@ -44,7 +44,6 @@ if (IS_TEAMS_ALLOWED_HOST) {
       }
     },
     setCallActive: (isActive) => ipcRenderer.send('call-state-changed', Boolean(isActive)),
-    verifyPrivacyPin: (pin) => ipcRenderer.invoke('verify-privacy-pin', String(pin || '')),
     saveStudioSettings: (partial) => ipcRenderer.invoke('save-studio-settings', partial),
     onCallStateSync: (cb) => {
       if (typeof cb === 'function') ipcRenderer.on('call-state-sync', (_ev, active) => cb(Boolean(active)));
@@ -66,6 +65,87 @@ if (IS_TEAMS_ALLOWED_HOST) {
     }
   });
 }
+
+// BEGIN teamux-network-guardian
+// Decides the video quality tier from call statistics. Self-contained (serialised with toString()
+// into the page world) and extracted between these markers by test/network-guardian.test.js.
+//
+// Distance is not congestion: a satellite link has ~600 ms delay when perfectly healthy. So delay is
+// judged against the lowest recent delay of the same call, not against a fixed number. And the
+// browser's bandwidth estimate cannot rise far above what Teamux itself allows to be sent, so a low
+// estimate at a low tier says nothing about the next tier up: the only way to know is to try it.
+function createTeamuxNetworkGuardian() {
+  const TIERS = ['audio-only', '360p', '480p', '720p'];
+  const MIN_BPS = { 'audio-only': 0, '360p': 150000, '480p': 300000, '720p': 800000 };
+  const BASE_HOLD = 4;      // clean samples (2.5 s each) before trying a higher tier
+  const MAX_HOLD = 24;      // after repeated failed tries, wait up to a minute between them
+  const PROBATION = 6;      // a higher tier that fails within this many samples counts as a failed try
+  const DELAY_WINDOW = 24;  // one minute of delay history
+
+  let tier = TIERS.length - 1;
+  let delays = [];
+  let badStreak = 0;
+  let severeStreak = 0;
+  let goodScore = 0;
+  let hold = BASE_HOLD;
+  let probation = 0;
+
+  const median = (list) => list.slice().sort((a, b) => a - b)[Math.floor(list.length / 2)];
+
+  const reset = () => {
+    tier = TIERS.length - 1;
+    delays = [];
+    badStreak = severeStreak = goodScore = probation = 0;
+    hold = BASE_HOLD;
+  };
+
+  const moveTo = (next) => {
+    if (next < tier && probation > 0) hold = Math.min(MAX_HOLD, hold * 2);
+    probation = next > tier ? PROBATION : 0;
+    tier = next;
+    badStreak = severeStreak = goodScore = 0;
+  };
+
+  const sample = ({ rtt = 0, loss = 0, bwe = 0 } = {}, maxTier = '720p') => {
+    const ceiling = Math.max(0, TIERS.indexOf(maxTier));
+    if (tier > ceiling) moveTo(ceiling);
+
+    if (rtt > 0) {
+      delays.push(rtt);
+      if (delays.length > DELAY_WINDOW) delays.shift();
+    }
+    const extraDelay = delays.length ? median(delays.slice(-3)) - Math.min(...delays) : 0;
+    const starved = bwe > 0 && bwe < MIN_BPS[TIERS[tier]];
+    const severe = loss > 15 || extraDelay > 600;
+    const bad = severe || starved || loss > 6 || extraDelay > 250;
+    const noisy = loss > 2 || extraDelay > 100;
+
+    if (bad) {
+      badStreak++;
+      severeStreak = severe ? severeStreak + 1 : 0;
+      goodScore = 0;
+      // Video goes off only when 360p itself cannot get through, never for delay or mild loss alone.
+      const floor = severe || starved ? 0 : 1;
+      // Right after a step up the estimate needs time to grow, so a low one alone gets twice as long.
+      const patience = probation > 0 && loss <= 6 && extraDelay <= 250 ? 6 : 3;
+      if (tier > floor && (severeStreak >= 2 || badStreak >= patience)) moveTo(tier - 1);
+    } else {
+      badStreak = severeStreak = 0;
+      if (probation > 0 && --probation === 0) hold = BASE_HOLD;
+      // Constant light loss is normal on radio links: climb more slowly, but always climb.
+      goodScore += noisy ? 0.34 : 1;
+      if (tier < ceiling && goodScore >= hold) moveTo(tier + 1);
+    }
+    return {
+      tier: TIERS[tier],
+      quality: severe ? 'critical' : bad ? 'poor' : (noisy || TIERS[tier] !== '720p') ? 'moderate' : 'good',
+      extraDelay
+    };
+  };
+
+  return { sample, reset };
+}
+// END teamux-network-guardian
 
 // BEGIN teamux-selector-canary
 // Self-contained factory (no outer references): it is serialised with toString() into the page world,
@@ -118,7 +198,7 @@ function createTeamuxSelectorCanary(options) {
 // END teamux-selector-canary
 
 // Page-world hook function executed directly in the main world (bypasses CSP via webFrame)
-function initTeamuxPageHook(createSelectorCanary) {
+function initTeamuxPageHook(createSelectorCanary, createNetworkGuardian) {
   if (window.__teamuxInitialized) return;
   window.__teamuxInitialized = true;
 
@@ -202,7 +282,6 @@ function initTeamuxPageHook(createSelectorCanary) {
     lowHardwareMode: false,
     adaptiveNetworkGuardian: true,
     bandwidthMode: 'auto',
-    hasPrivacyPin: false,
     isPrivacyLocked: false,
     loudRingAlert: false
   };
@@ -836,6 +915,7 @@ function initTeamuxPageHook(createSelectorCanary) {
     bytesSaved: 0,
     audioFirstEngaged: false,
     networkQuality: 'good',
+    limitNotApplied: false,
     activePeerConnections: new Set(),
     activeSenders: new Set()
   };
@@ -855,6 +935,8 @@ function initTeamuxPageHook(createSelectorCanary) {
     if (telemetryTimer && networkState.activePeerConnections.size === 0) {
       clearInterval(telemetryTimer);
       telemetryTimer = null;
+      networkGuardian.reset(); // the next call starts fresh
+      evaluateAndApplyAdaptiveNetwork(0, 0, 0);
     }
   }
 
@@ -903,69 +985,68 @@ function initTeamuxPageHook(createSelectorCanary) {
     window.RTCPeerConnection.prototype = OrigRTCPeerConnection.prototype;
   }
 
+  // A shared screen must stay readable, so it never gets the camera's lowest limits.
+  const SCREEN_SHARE_BITRATE = { '720p': 2500000, '480p': 1200000, '360p': 600000, 'audio-only': 250000 };
+
+  function isScreenShareTrack(track) {
+    if (!track) return false;
+    try {
+      if (track.getSettings && track.getSettings().displaySurface) return true;
+    } catch (_) {}
+    return track.contentHint === 'detail' || track.contentHint === 'text';
+  }
+
+  const appliedCaps = new WeakMap(); // sender -> bits per second really in effect
+
   async function applyBitrateToSender(sender, tierKey) {
     if (!sender || typeof sender.getParameters !== 'function') return;
     const profile = QUALITY_PROFILES[tierKey] || QUALITY_PROFILES['720p'];
+    const cap = isScreenShareTrack(sender.track)
+      ? (SCREEN_SHARE_BITRATE[tierKey] || SCREEN_SHARE_BITRATE['720p'])
+      : profile.maxBitrate;
+    if (appliedCaps.get(sender) === cap) return;
     try {
       const params = sender.getParameters();
-      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-      params.encodings.forEach((enc) => { enc.maxBitrate = profile.maxBitrate; });
+      if (!params.encodings || params.encodings.length === 0) return; // not negotiated yet, retried on the next poll
+      params.encodings.forEach((enc) => { enc.maxBitrate = cap; });
       await sender.setParameters(params);
-    } catch (_) {}
+      appliedCaps.set(sender, cap);
+    } catch (_) {
+      appliedCaps.delete(sender);
+    }
   }
 
-  function updateAllSendersBitrate(tierKey) {
-    networkState.activeSenders.forEach((sender) => applyBitrateToSender(sender, tierKey));
+  // Runs on every poll: picks up new or replaced tracks and retries limits the browser refused.
+  async function updateAllSendersBitrate(tierKey) {
+    await Promise.all(Array.from(networkState.activeSenders, (sender) => applyBitrateToSender(sender, tierKey)));
+    networkState.limitNotApplied = Array.from(networkState.activeSenders).some((sender) =>
+      sender.track && sender.track.readyState === 'live' &&
+      sender.transport && sender.transport.state === 'connected' && !appliedCaps.has(sender));
   }
 
-  let consecutiveGoodTelemetry = 0;
+  const networkGuardian = createNetworkGuardian();
 
   function evaluateAndApplyAdaptiveNetwork(rtt, lossPct, bwe) {
-    if (networkState.meteredMode) {
-      // Metered Hotspot Mode caps at 360p unless critical congestion demands audio-only
-      if (rtt > 500 || lossPct > 15 || (bwe > 0 && bwe < 180000)) {
-        networkState.networkQuality = 'critical';
-        applyQualityTier('audio-only');
-      } else {
-        networkState.networkQuality = 'poor';
-        applyQualityTier('360p');
-      }
-      return;
-    }
-
-    if (networkState.bandwidthMode !== 'auto') {
+    // Without a call there is nothing to measure; do not let settings changes count as samples.
+    const measuring = networkState.activePeerConnections.size > 0;
+    if (!networkState.meteredMode && networkState.bandwidthMode !== 'auto') {
       applyQualityTier(networkState.bandwidthMode);
       return;
     }
-    if (!networkState.guardianEnabled) {
+    if (!networkState.meteredMode && !networkState.guardianEnabled) {
       applyQualityTier('720p');
       return;
     }
-
-    if (rtt > 500 || lossPct > 15 || (bwe > 0 && bwe < 180000)) {
-      consecutiveGoodTelemetry = 0;
-      networkState.networkQuality = 'critical';
-      applyQualityTier('audio-only');
+    // Metered Hotspot Mode never goes above 360p.
+    const ceiling = networkState.meteredMode ? '360p' : '720p';
+    if (!measuring) {
+      networkGuardian.reset();
+      applyQualityTier(ceiling);
       return;
     }
-    if (rtt > 260 || lossPct > 6 || (bwe > 0 && bwe < 420000)) {
-      consecutiveGoodTelemetry = 0;
-      networkState.networkQuality = 'poor';
-      applyQualityTier('360p');
-      return;
-    }
-    if (rtt > 130 || lossPct > 2 || (bwe > 0 && bwe < 800000)) {
-      consecutiveGoodTelemetry = 0;
-      networkState.networkQuality = 'moderate';
-      applyQualityTier('480p');
-      return;
-    }
-
-    consecutiveGoodTelemetry++;
-    networkState.networkQuality = 'good';
-    if (consecutiveGoodTelemetry >= 3) {
-      applyQualityTier('720p');
-    }
+    const verdict = networkGuardian.sample({ rtt, loss: lossPct, bwe }, ceiling);
+    networkState.networkQuality = verdict.quality;
+    applyQualityTier(verdict.tier);
   }
 
   function applyQualityTier(tierKey) {
@@ -1010,13 +1091,14 @@ function initTeamuxPageHook(createSelectorCanary) {
         }
         const stats = await pc.getStats();
         stats.forEach((report) => {
-          if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+          // Only the path in use: idle backup paths keep old, misleading delay values.
+          if (report.type === 'candidate-pair' && report.state === 'succeeded' && report.nominated !== false) {
             if (typeof report.currentRoundTripTime === 'number') {
               const rttMs = Math.round(report.currentRoundTripTime * 1000);
               if (rttMs > maxRtt) maxRtt = rttMs;
             }
             if (typeof report.availableOutgoingBitrate === 'number') {
-              estimatedBps = report.availableOutgoingBitrate;
+              estimatedBps = Math.max(estimatedBps, report.availableOutgoingBitrate);
             }
           }
           if (report.type === 'remote-inbound-rtp' && report.kind === 'video') {
@@ -1045,6 +1127,7 @@ function initTeamuxPageHook(createSelectorCanary) {
     }
 
     evaluateAndApplyAdaptiveNetwork(maxRtt, maxLoss, estimatedBps);
+    await updateAllSendersBitrate(networkState.currentTier);
     updateNetworkDashboardUI();
   }
 
@@ -1478,7 +1561,7 @@ function initTeamuxPageHook(createSelectorCanary) {
   }
 
   // -------------------------------------------------------------
-  // 5. In-Meeting Floating Studio UI, Privacy Lock (S5) & Loud Ringtone (F6)
+  // 5. In-Meeting Floating Studio UI & Loud Ringtone (F6)
   // -------------------------------------------------------------
   function injectStudioUI() {
     if (document.getElementById('teamux-studio-widget')) return;
@@ -1532,10 +1615,6 @@ function initTeamuxPageHook(createSelectorCanary) {
       .teamux-status-good { background:#16a34a; } .teamux-status-moderate { background:#d97706; } .teamux-status-poor { background:#ea580c; } .teamux-status-critical { background:#dc2626; }
       .teamux-pill-net-badge { font-size:10px; font-weight:700; padding:1px 6px; border-radius:8px; background:rgba(255,255,255,0.15); color:#e0e7ff; }
       #teamux-call-banner { display:none; position:fixed!important; top:14px!important; left:50%!important; transform:translateX(-50%)!important; z-index:2147483646!important; background:rgba(15,23,42,0.94); border:1px solid #22c55e; box-shadow:0 8px 24px rgba(0,0,0,0.5); border-radius:30px; padding:8px 18px; color:white; font-size:13px; font-weight:500; align-items:center; gap:12px; cursor:pointer; }
-      #teamux-privacy-lock { display:none; position:fixed!important; inset:0!important; z-index:2147483647!important; background:rgba(9,9,11,0.82); backdrop-filter:blur(26px); align-items:center; justify-content:center; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
-      .teamux-lock-card { background:#18181b; border:1px solid #3f3f46; border-radius:16px; padding:28px 32px; text-align:center; color:#f4f4f5; box-shadow:0 20px 50px rgba(0,0,0,0.8); width:320px; }
-      .teamux-lock-input { width:140px; text-align:center; font-size:20px; letter-spacing:8px; padding:8px; border-radius:8px; border:1px solid #52525b; background:#27272a; color:white; margin:12px auto; display:block; }
-      .teamux-lock-btn { background:#4f46e5; color:white; border:none; padding:9px 22px; border-radius:8px; font-size:13px; font-weight:600; cursor:pointer; margin-top:8px; }
     `;
     document.head.appendChild(style);
 
@@ -1925,64 +2004,6 @@ function initTeamuxPageHook(createSelectorCanary) {
       }
     });
 
-    // S5: Privacy Lock Overlay
-    const lockOverlay = document.createElement('div');
-    lockOverlay.id = 'teamux-privacy-lock';
-    const lockCard = document.createElement('div');
-    lockCard.className = 'teamux-lock-card';
-    const lockTitle = document.createElement('div');
-    lockTitle.style.cssText = 'font-size:18px; font-weight:700; margin-bottom:6px;';
-    lockTitle.textContent = '🔒 Teamux Privacy Lock';
-    const lockSub = document.createElement('div');
-    lockSub.id = 'teamux-lock-sub';
-    lockSub.style.cssText = 'font-size:12px; color:#a1a1aa;';
-    lockSub.textContent = 'Screen hidden for branch desk privacy.';
-    const lockInput = document.createElement('input');
-    lockInput.id = 'teamux-lock-pin';
-    lockInput.type = 'password';
-    lockInput.maxLength = 4;
-    lockInput.placeholder = '••••';
-    lockInput.className = 'teamux-lock-input';
-    const lockErr = document.createElement('div');
-    lockErr.id = 'teamux-lock-err';
-    lockErr.style.cssText = 'font-size:11px; color:#f87171; min-height:16px;';
-    const lockBtn = document.createElement('button');
-    lockBtn.className = 'teamux-lock-btn';
-    lockBtn.type = 'button';
-    lockBtn.textContent = '🔓 Unlock Teamux';
-    lockCard.appendChild(lockTitle);
-    lockCard.appendChild(lockSub);
-    lockCard.appendChild(lockInput);
-    lockCard.appendChild(lockErr);
-    lockCard.appendChild(lockBtn);
-    lockOverlay.appendChild(lockCard);
-    document.body.appendChild(lockOverlay);
-
-    const tryUnlock = async () => {
-      if (!window.teamuxBridge || typeof window.teamuxBridge.verifyPrivacyPin !== 'function') return;
-      const pinVal = lockInput.value.trim();
-      lockBtn.disabled = true;
-      try {
-        const res = await window.teamuxBridge.verifyPrivacyPin(pinVal);
-        if (res && res.ok) {
-          runtimeConfig.isPrivacyLocked = false;
-          lockOverlay.style.display = 'none';
-          lockInput.value = '';
-          lockErr.textContent = '';
-        } else {
-          const secs = res && res.retryAfterMs > 1000 ? ` Retry in ${Math.ceil(res.retryAfterMs / 1000)}s.` : '';
-          lockErr.textContent = `Incorrect 4-digit PIN.${secs}`;
-          lockInput.value = '';
-          lockInput.focus();
-        }
-      } catch (_) {
-        lockErr.textContent = 'Verification error.';
-      } finally {
-        lockBtn.disabled = false;
-      }
-    };
-    lockBtn.addEventListener('click', tryUnlock);
-    lockInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') tryUnlock(); });
 
     // Tab switching
     const switchTab = (name, tabEl, paneEl, showCompare) => {
@@ -2103,36 +2124,13 @@ function initTeamuxPageHook(createSelectorCanary) {
     if (card && pill) { pill.style.display = 'none'; card.style.display = 'flex'; }
   }
 
+  // The lock screen itself belongs to the main process (src/main/privacy-lock.js). The page is only
+  // told, so it can stop its shortcuts and close a floating picture-in-picture window.
   function applyPrivacyLockState(state) {
-    if (!isTopFrame) return;
-    if (state && typeof state === 'object') {
-      runtimeConfig.isPrivacyLocked = Boolean(state.locked);
-      if (typeof state.hasPin === 'boolean') runtimeConfig.hasPrivacyPin = state.hasPin;
-    }
-    if (runtimeConfig.isPrivacyLocked && document.body && !document.getElementById('teamux-privacy-lock')) {
-      injectStudioUI();
-    }
-    const overlay = document.getElementById('teamux-privacy-lock');
-    if (!overlay) return;
-
-    if (!runtimeConfig.isPrivacyLocked) {
-      overlay.style.display = 'none';
-      return;
-    }
-
-    const pinInput = document.getElementById('teamux-lock-pin');
-    const sub = document.getElementById('teamux-lock-sub');
-    const err = document.getElementById('teamux-lock-err');
-    const hasPin = Boolean(runtimeConfig.hasPrivacyPin);
-    if (pinInput) {
-      pinInput.style.display = hasPin ? 'block' : 'none';
-      if (overlay.style.display !== 'flex') pinInput.value = '';
-    }
-    if (err && overlay.style.display !== 'flex') err.textContent = '';
-    if (sub) sub.textContent = hasPin ? 'Enter your 4-digit PIN to unlock.' : 'Screen hidden for branch desk privacy.';
-    overlay.style.display = 'flex';
-    if (hasPin && pinInput && document.activeElement !== pinInput) {
-      setTimeout(() => pinInput.focus(), 50);
+    if (!state || typeof state !== 'object') return;
+    runtimeConfig.isPrivacyLocked = Boolean(state.locked);
+    if (runtimeConfig.isPrivacyLocked && document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
     }
   }
 
@@ -2152,7 +2150,7 @@ function initTeamuxPageHook(createSelectorCanary) {
     const loss = networkState.currentLoss || 0;
     const tier = networkState.currentTier;
     const savedMb = (networkState.bytesSaved / (1024 * 1024)).toFixed(1);
-    const dashKey = `${rtt}|${loss}|${tier}|${savedMb}`;
+    const dashKey = `${rtt}|${loss}|${tier}|${savedMb}|${networkState.limitNotApplied}`;
     if (dashKey === lastNetDashKey) return;
     lastNetDashKey = dashKey;
 
@@ -2176,7 +2174,8 @@ function initTeamuxPageHook(createSelectorCanary) {
     }
     if (statusEl) {
       statusEl.className = 'teamux-status-badge';
-      if (tier === 'audio-only') { statusEl.classList.add('teamux-status-critical'); statusEl.textContent = 'Audio-First'; }
+      if (networkState.limitNotApplied) { statusEl.classList.add('teamux-status-poor'); statusEl.textContent = 'Limit not applied'; }
+      else if (tier === 'audio-only') { statusEl.classList.add('teamux-status-critical'); statusEl.textContent = 'Audio-First'; }
       else if (tier === '360p') { statusEl.classList.add('teamux-status-poor'); statusEl.textContent = 'Eco Saver'; }
       else if (tier === '480p') { statusEl.classList.add('teamux-status-moderate'); statusEl.textContent = 'Balanced'; }
       else { statusEl.classList.add('teamux-status-good'); statusEl.textContent = 'Optimal'; }
@@ -2359,9 +2358,6 @@ function initTeamuxPageHook(createSelectorCanary) {
     if (cfg.bandwidthMode) {
       networkState.bandwidthMode = cfg.bandwidthMode;
       evaluateAndApplyAdaptiveNetwork(networkState.currentRtt, networkState.currentLoss, networkState.currentBitrate);
-    }
-    if (isTopFrame) {
-      applyPrivacyLockState({ locked: runtimeConfig.isPrivacyLocked, hasPin: runtimeConfig.hasPrivacyPin });
     }
   };
 
@@ -2585,7 +2581,7 @@ function initTeamuxPageHook(createSelectorCanary) {
   // Intercept left App Bar clicks in window capture phase during an active call
   // so React/Fluent UI cannot navigate the meeting window away to Calendar/Teams/Chat.
   if (isTopFrame) {
-    const EXCLUDED_TEAMUX_SEL = '#teamux-studio-widget, #teamux-call-banner, #teamux-privacy-lock, #teamux-popout-toast, #teamux-canary-notice';
+    const EXCLUDED_TEAMUX_SEL = '#teamux-studio-widget, #teamux-call-banner, #teamux-popout-toast, #teamux-canary-notice';
     const EXCLUDED_CALL_CTRL_SEL = '[data-tid*="hangup" i], #hangup-button, [data-tid*="calling-toolbar" i], [data-tid*="calling-controls" i], [data-tid*="control-bar" i], [data-tid*="call-controls" i], [data-tid*="microphone" i], [data-tid*="camera" i], [data-tid*="share" i], [data-tid*="roster" i], [data-tid*="participant" i], [data-tid*="reaction" i], [data-tid*="raise" i], [data-tid*="meeting-chat" i], [aria-label*="Leave call" i], [aria-label*="Hang up" i]';
     const APP_BAR_CONTAINER_SEL = '[data-tid="app-bar"], [data-tid="app-bar-items"], [data-tid="app-bar-wrapper"], [data-tid*="app-bar" i], nav[aria-label*="App bar" i], nav[aria-label*="Primary" i], [class*="app-bar" i], [id*="app-bar" i]';
     const CLICKABLE_NAV_SEL = 'button, a, [role="button"], [role="tab"], [role^="menuitem"], [role="treeitem"], [role="option"], [role="link"], [data-tid^="app-bar-"], [tabindex]';
@@ -2890,13 +2886,11 @@ function initTeamuxPageHook(createSelectorCanary) {
     }
     updateActiveCallBanner();
     syncSelfViewMirrorState();
-    applyPrivacyLockState();
     startSelectorCanary();
 
-    // Watchdog for SPA navigation, lock enforcement & cross-frame call state sync (lightweight)
+    // Watchdog for SPA navigation & cross-frame call state sync (lightweight)
     setInterval(() => {
       if (document.body && !document.getElementById('teamux-studio-widget')) injectStudioUI();
-      if (runtimeConfig.isPrivacyLocked) applyPrivacyLockState();
       if (isBrowsePopoutWindow && !studioState.activeVideoStream) {
         const studioEl = document.getElementById('teamux-studio-widget');
         if (studioEl) studioEl.style.display = 'none';
@@ -2964,7 +2958,7 @@ function initTeamuxPageHook(createSelectorCanary) {
 // Execute page-world hook only on authorized Teams origins
 if (IS_TEAMS_ALLOWED_HOST) {
   try {
-    webFrame.executeJavaScript(`(${initTeamuxPageHook.toString()})(${createTeamuxSelectorCanary.toString()});`);
+    webFrame.executeJavaScript(`(${initTeamuxPageHook.toString()})(${createTeamuxSelectorCanary.toString()}, ${createTeamuxNetworkGuardian.toString()});`);
   } catch (err) {
     console.error('[Teamux Preload] Failed to inject page hook:', err);
   }

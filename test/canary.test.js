@@ -123,8 +123,8 @@ test('canary factory is self-contained so it survives toString() injection into 
   const rebuilt = new Function(`return (${createTeamuxSelectorCanary.toString()});`)();
   const c = rebuilt({ checks: [{ id: 'z', graceMs: 0, isExpected: () => true, isFound: () => false }] });
   assert.deepEqual(c.tick(), ['z']);
-  assert.match(PRELOAD_SRC, /\(\$\{initTeamuxPageHook\.toString\(\)\}\)\(\$\{createTeamuxSelectorCanary\.toString\(\)\}\)/,
-    'preload must pass the canary factory into the page hook');
+  assert.match(PRELOAD_SRC, /\(\$\{initTeamuxPageHook\.toString\(\)\}\)\(\$\{createTeamuxSelectorCanary\.toString\(\)\}, \$\{createTeamuxNetworkGuardian\.toString\(\)\}\)/,
+    'preload must pass the canary and guardian factories into the page hook');
 });
 
 test('preload canary check ids match the main-process allowlist', () => {

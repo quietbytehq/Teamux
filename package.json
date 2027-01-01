@@ -2,7 +2,7 @@
   "name": "teamux",
   "productName": "Teamux",
   "desktopName": "teamux.desktop",
-  "version": "2.2.3",
+  "version": "2.3.0",
   "description": "Unofficial Microsoft Teams desktop client for Linux and Windows with Adaptive Network Guardian, Low-Hardware Mode, Studio Camera, and Hardened Isolation.",
   "main": "src/main/index.js",
   "author": "QuietByte <hello@quietbytehq.uk>",
@@ -15,8 +15,12 @@
   "scripts": {
     "start": "electron . --no-sandbox",
     "lint": "node scripts/lint.js",
-    "test": "node --test test/unit.test.js test/canary.test.js test/distribution.test.js",
+    "test": "node --test test/unit.test.js test/canary.test.js test/distribution.test.js test/policy.test.js test/privacy-lock.test.js test/network-guardian.test.js",
     "test:smoke": "electron --no-sandbox test/electron-smoke.test.js",
+    "test:smoke:sandbox": "electron test/electron-smoke.test.js",
+    "test:lock": "electron --no-sandbox test/privacy-lock-electron.test.js",
+    "test:lock:sandbox": "electron test/privacy-lock-electron.test.js",
+    "test:fuses": "node scripts/check-fuses.js",
     "test:live": "electron --no-sandbox test/teams-live-check.js",
     "test:app-log": "node scripts/app-log-check.js",
     "pack": "electron-builder --dir",
@@ -42,8 +46,17 @@
     "electron",
     "quietbyte"
   ],
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
   "devDependencies": {
-    "electron": "^45.8.2",
+    "electron": "^45.8.3",
     "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "tar": "^8.2.4",
+    "semver@7": "^7.8.6",
+    "minimatch@9": "^11.0.33",
+    "minimatch@10": "^11.0.33"
   }
 }
