@@ -125,13 +125,22 @@ deb:
 appImage:
   category: Network
 
-snap:
-  confinement: strict
-  grade: stable
-  summary: Microsoft Teams client with Adaptive Network Guardian & Studio Camera
-  plugs:
-    - default
-    - camera
-    - audio-record
-    - screen-inhibit-control
-    - password-manager-service   # OS keyring for cookie encryption; connect once by hand (see README)
+# Built with the snapcraft CLI on current GNOME libraries. electron-builder's default template uses
+# GNOME 3.28 (2018), where Electron 45 crashes as soon as it opens a system dialog.
+snapcraft:
+  base: core24
+  core24:
+    useLXD: true
+    confinement: strict
+    grade: stable
+    summary: Microsoft Teams client with Adaptive Network Guardian & Studio Camera
+    plugs:   # the gnome extension adds desktop, desktop-legacy, gsettings, opengl, wayland and x11
+      - browser-support
+      - network
+      - home
+      - unity7
+      - audio-playback
+      - audio-record
+      - camera
+      - screen-inhibit-control
+      - password-manager-service   # OS keyring for cookie encryption; connect once by hand (see README)
