@@ -1,6 +1,23 @@
 appId: uk.quietbytehq.teamux
 productName: Teamux
 
+# Where the in-app updater looks. Also writes latest.yml / latest-linux.yml with SHA-512 hashes.
+# Builds always run with --publish never: uploads happen only in the release workflow.
+publish:
+  provider: github
+  owner: quietbytehq
+  repo: Teamux
+  releaseType: draft
+
+# Electron fuses, flipped in the shipped binary and checked by scripts/check-fuses.js.
+electronFuses:
+  runAsNode: false                              # ELECTRON_RUN_AS_NODE cannot turn Teamux into a Node shell
+  enableCookieEncryption: true                  # session cookies encrypted with the OS key store
+  enableNodeOptionsEnvironmentVariable: false   # NODE_OPTIONS ignored
+  enableNodeCliInspectArguments: false          # --inspect ignored
+  enableEmbeddedAsarIntegrityValidation: true   # Windows/macOS: refuse a modified app.asar
+  onlyLoadAppFromAsar: true
+
 directories:
   output: dist
   buildResources: assets
@@ -9,6 +26,7 @@ files:
   - "src/**/*"
   - "assets/**/*"
   - "package.json"
+  - "!assets/appx/**"
   - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
   - "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
 
@@ -56,6 +74,9 @@ win:
     - target: zip
       arch:
         - x64
+    - target: appx
+      arch:
+        - x64
   icon: assets/icon.ico
 
 msi:
@@ -72,6 +93,24 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: Teamux
 
+appx:
+  # Microsoft Store (MSIX/AppX) package. Identity values come from Partner Center
+  # and must match it exactly. Left unsigned: Microsoft signs it at certification.
+  artifactName: "${name}-v${version}-windows-store-${arch}.${ext}"
+  identityName: QuietByteHQ.Teamux
+  publisher: CN=68A22DCF-856A-47F9-BCC7-AE6402326712
+  publisherDisplayName: QuietByteHQ
+  displayName: Teamux
+  applicationId: Teamux
+  backgroundColor: transparent
+  languages:
+    - en-US
+  setBuildNumber: false   # package version = <version>.0, as the Store requires
+  capabilities:
+    - internetClient
+    - microphone
+    - webcam
+
 portable:
   artifactName: "${name}-v${version}-windows-portable-${arch}.${ext}"
 
@@ -86,14 +125,22 @@ deb:
 appImage:
   category: Network
 
-snap:
-  confinement: strict
-  grade: stable
-  summary: Microsoft Teams client with Adaptive Network Guardian & Studio Camera
-  plugs:
-    - default
-    - camera
-    - audio-record
-    - screen-inhibit-control
-    - network-bind
-    - removable-media
+# Built with the snapcraft CLI on current GNOME libraries. electron-builder's default template uses
+# GNOME 3.28 (2018), where Electron 45 crashes as soon as it opens a system dialog.
+snapcraft:
+  base: core24
+  core24:
+    useLXD: true
+    confinement: strict
+    grade: stable
+    summary: Microsoft Teams client with Adaptive Network Guardian & Studio Camera
+    plugs:   # the gnome extension adds desktop, desktop-legacy, gsettings, opengl, wayland and x11
+      - browser-support
+      - network
+      - home
+      - unity7
+      - audio-playback
+      - audio-record
+      - camera
+      - screen-inhibit-control
+      - password-manager-service   # OS keyring for cookie encryption; connect once by hand (see README)

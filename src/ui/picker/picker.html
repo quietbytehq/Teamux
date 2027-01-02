@@ -25,7 +25,10 @@
     </main>
 
     <footer class="picker-footer">
-      <div class="hint">Double-click to share directly</div>
+      <div class="hint">
+        <span>Double-click to share directly</span>
+        <label id="audio-option" hidden><input type="checkbox" id="share-audio"> Also share computer sound</label>
+      </div>
       <div class="actions">
         <button id="btn-cancel" class="btn btn-secondary" type="button">Cancel</button>
         <button id="btn-share" class="btn btn-primary" type="button" disabled>Share</button>

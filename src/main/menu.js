@@ -1,7 +1,12 @@
 // src/main/menu.js
-// Application menu configuration for Teamux v2.2.0
+// Application menu configuration for Teamux
 
 const { app, Menu, BrowserWindow, shell, dialog } = require('electron');
+
+// Written into the packaged package.json by the build (see .github/workflows), so two builds of the
+// same version can be told apart.
+const { buildCommit } = require('../../package.json');
+const BUILD_LABEL = /^[0-9a-f]{7,40}$/.test(String(buildCommit || '')) ? ` (build ${buildCommit.slice(0, 7)})` : '';
 
 function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
   const {
@@ -113,7 +118,7 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
         { role: 'zoomOut' },
         { type: 'separator' },
         { role: 'togglefullscreen' },
-        { type: 'separator' },
+        ...(app.isPackaged ? [] : [{ type: 'separator' },
         {
           label: 'Toggle Developer Tools',
           accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
@@ -122,7 +127,7 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
             const win = targetFocusedOrMain();
             if (win) win.webContents.toggleDevTools();
           }
-        }
+        }])
       ]
     },
     {
@@ -167,13 +172,13 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
     {
       label: 'Help',
       submenu: [
-        {
-          label: 'Check for Updates...',
-          click: () => {
-            if (typeof checkForUpdates === 'function') checkForUpdates();
-          }
-        },
-        { type: 'separator' },
+        ...(typeof checkForUpdates === 'function' ? [
+          {
+            label: 'Check for Updates...',
+            click: () => checkForUpdates()
+          },
+          { type: 'separator' }
+        ] : []),
         {
           label: 'QuietByte GitHub Repository',
           click: async () => {
@@ -194,7 +199,7 @@ function buildAppMenu(mainWindow, openSettings, windowActions = {}) {
             dialog.showMessageBox(parentWin, {
               type: 'info',
               title: 'About Teamux',
-              message: `Teamux v${app.getVersion()} — Microsoft Teams for Linux & Windows`,
+              message: `Teamux v${app.getVersion()}${BUILD_LABEL} — Microsoft Teams for Linux & Windows`,
               detail: 'Developed by QuietByte (https://quietbytehq.uk)\nFeatures: Adaptive Network Guardian, Studio Camera, Themes, Low-Hardware Mode, and Hardened Isolation.\n\nUnofficial client. Not affiliated with Microsoft Corporation.'
             });
           }

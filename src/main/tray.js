@@ -97,14 +97,10 @@ function updateContextMenu(mainWindow, openSettings, bringAllToFront) {
         }
       }
     },
-    {
+    ...(typeof trayActions.checkForUpdates === 'function' ? [{
       label: 'Check for Updates...',
-      click: () => {
-        if (typeof trayActions.checkForUpdates === 'function') {
-          trayActions.checkForUpdates();
-        }
-      }
-    },
+      click: () => trayActions.checkForUpdates()
+    }] : []),
     { type: 'separator' },
     {
       label: 'Quit Teamux',

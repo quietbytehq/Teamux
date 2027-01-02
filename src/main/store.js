@@ -3,8 +3,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const { app } = require('electron');
+const { NEW_PIN_REGEX, hashPin, verifyPinHash } = require('./pin');
+const { loadPolicy } = require('./policy');
 
 const ALLOWED_THEMES = new Set(['default', 'oled', 'catppuccin', 'nord', 'tokyo']);
 const ALLOWED_TABS = new Set(['retouch', 'tone', 'themes', 'network']);
@@ -16,37 +17,16 @@ function clampInt(val, min, max, fallback) {
   return Math.max(min, Math.min(max, n));
 }
 
-function hashPin(pin) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(String(pin), salt, 32).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-function verifyPinHash(pin, storedHash) {
-  if (!pin || !/^\d{4}$/.test(String(pin)) || typeof storedHash !== 'string') return false;
-  const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, hexDigest] = parts;
-  if (!salt || !hexDigest) return false;
-  try {
-    const expected = Buffer.from(hexDigest, 'hex');
-    const actual = crypto.scryptSync(String(pin), salt, expected.length);
-    if (actual.length !== expected.length) return false;
-    return crypto.timingSafeEqual(actual, expected);
-  } catch (_) {
-    return false;
-  }
-}
-
 class SettingsStore {
   constructor() {
     this.userDataPath = app.getPath('userData');
     this.configPath = path.join(this.userDataPath, 'teamux-config.json');
+    this.policy = loadPolicy();
     this.defaultStudio = {
       theme: 'default',
-      beautyEnabled: true,
+      beautyEnabled: false, // effects are a choice: the camera starts unchanged
       beautyLevel: 65,
-      studioLightEnabled: true,
+      studioLightEnabled: false,
       vignetteEnabled: false,
       mirrorCamera: false,
       grayscaleEnabled: false,
@@ -78,6 +58,12 @@ class SettingsStore {
       adaptiveNetworkGuardian: true,
       bandwidthMode: 'auto',
       privacyPinHash: '',
+      privacyLocked: false,
+      pinFailedAttempts: 0,
+      pinLockoutUntil: 0,
+      sharedPcMode: false,
+      autoUpdateCheck: true,
+      cookiesReencrypted: false,
       loudRingAlert: false,
       studio: Object.assign({}, this.defaultStudio),
       configVersion: 4
@@ -170,15 +156,36 @@ class SettingsStore {
       }
       const cleanData = Object.assign({}, this.data);
       delete cleanData.privacyPin;
-      fs.writeFileSync(this.configPath, JSON.stringify(cleanData, null, 2), { encoding: 'utf8', mode: 0o600 });
+      // Write a new file and swap it in, so a power cut cannot leave a half-written config
+      // (which would silently drop the PIN and the locked state).
+      const tempPath = `${this.configPath}.tmp`;
+      const fd = fs.openSync(tempPath, 'w', 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify(cleanData, null, 2), 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tempPath, this.configPath);
       this.enforcePermissions();
     } catch (err) {
       console.error('[Teamux Store] Failed to save config:', err.message);
     }
   }
 
+  isManaged(key) {
+    return Object.prototype.hasOwnProperty.call(this.policy.values, key);
+  }
+
+  // Shared PC mode: the account must not outlive the window, whatever the other settings say.
+  isSharedPc() {
+    return this.isManaged('sharedPcMode') ? this.policy.values.sharedPcMode : this.data.sharedPcMode === true;
+  }
+
   get(key, fallback) {
     if (key === 'privacyPin') return '';
+    if (this.isManaged(key)) return this.policy.values[key];
+    if (key === 'closeToTray' && this.isSharedPc()) return false;
     if (this.data[key] !== undefined) {
       return this.data[key];
     }
@@ -202,9 +209,21 @@ class SettingsStore {
     const trimmed = typeof rawPin === 'string' ? rawPin.trim() : '';
     if (!trimmed) {
       this.data.privacyPinHash = '';
-    } else if (/^\d{4}$/.test(trimmed)) {
+      this.data.privacyLocked = false;
+    } else if (NEW_PIN_REGEX.test(trimmed)) {
       this.data.privacyPinHash = hashPin(trimmed);
+    } else {
+      return false;
     }
+    this.data.pinFailedAttempts = 0;
+    this.data.pinLockoutUntil = 0;
+    this.save();
+    return true;
+  }
+
+  setLockState({ pinFailedAttempts, pinLockoutUntil }) {
+    this.data.pinFailedAttempts = pinFailedAttempts;
+    this.data.pinLockoutUntil = pinLockoutUntil;
     this.save();
   }
 
@@ -227,6 +246,11 @@ class SettingsStore {
     const copy = Object.assign({}, this.data);
     delete copy.privacyPin;
     delete copy.privacyPinHash;
+    delete copy.pinFailedAttempts;
+    delete copy.pinLockoutUntil;
+    for (const key of Object.keys(copy)) copy[key] = this.get(key);
+    copy.managed = Object.keys(this.policy.values);
+    copy.policyErrors = this.policy.errors.slice(0, 5);
     copy.hasPrivacyPin = this.hasPrivacyPin();
     copy.studio = this.getStudio();
     return copy;
@@ -240,6 +264,7 @@ class SettingsStore {
     const sanitizedInput = Object.assign({}, newConfig);
     delete sanitizedInput.privacyPin;
     delete sanitizedInput.privacyPinHash;
+    for (const key of Object.keys(this.policy.values)) delete sanitizedInput[key];
     this.data = Object.assign({}, this.data, sanitizedInput);
     if (sanitizedInput.studio) {
       this.data.studio = this.sanitizeStudio(sanitizedInput.studio);

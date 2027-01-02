@@ -32,7 +32,8 @@ const EMBED_ONLY_DOMAINS = Object.freeze([
   'office.net',
   'sharepoint.com',
   'skype.com',
-  'msecnd.net'
+  'msecnd.net',
+  'public.onecdn.static.microsoft' // Teams static files (its third-party cookie check page), seen January 2027
 ]);
 
 const EMBED_TRUSTED_DOMAINS = Object.freeze([...TRUSTED_DOMAINS, ...EMBED_ONLY_DOMAINS]);
@@ -61,7 +62,8 @@ const ALLOWED_MEDIA_PERMISSIONS = new Set([
   'clipboard-read',
   'speaker-selection',
   'pointerLock',
-  'idle-detection'
+  'idle-detection',
+  'screen-wake-lock' // keeps the display on during meetings
 ]);
 
 const BASIC_SAFE_PERMISSIONS = new Set([

@@ -201,3 +201,6 @@ body {
   opacity: 0.4;
   cursor: not-allowed;
 }
+
+#audio-option { display: block; margin-top: 6px; cursor: pointer; }
+#audio-option[hidden] { display: none; }

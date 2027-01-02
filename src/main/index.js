@@ -1,16 +1,21 @@
 // src/main/index.js
-// Main process entry point for Teamux v2.2.2
+// Main process entry point for Teamux
 
-const { app, BrowserWindow, session, ipcMain, shell, screen, dialog } = require('electron');
+const { app, BrowserWindow, session, ipcMain, shell, screen, dialog, safeStorage } = require('electron');
 const path = require('path');
-const https = require('https');
+const fs = require('fs');
 const { SettingsStore } = require('./store');
 const { configureAppFlags } = require('./flags');
 const { setupUserAgent } = require('./user-agent');
-const { setupMediaHandlers, isTrustedOrigin } = require('./media-handler');
+const { setupMediaHandlers, closeScreenPicker, isTrustedOrigin } = require('./media-handler');
 const { isFrameUrlAllowedForSubframe, isTeamsAppOrigin } = require('./security-policy');
 const { createTray, setTrayUnreadCount } = require('./tray');
 const { buildAppMenu } = require('./menu');
+const { getUpdateMethod } = require('./distribution');
+const { createUpdater } = require('./updater');
+const { PrivacyLock } = require('./privacy-lock');
+const { reencryptCookies } = require('./cookie-upgrade');
+const { NEW_PIN_REGEX } = require('./pin');
 const { createCanaryLogger } = require('./canary');
 
 // 1. Single Instance Lock
@@ -18,6 +23,13 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
   process.exit(0);
+}
+
+// A debugging port hands the signed-in session to any local program. Refuse it in released builds.
+if (app.isPackaged && ['remote-debugging-port', 'remote-debugging-pipe'].some((s) => app.commandLine.hasSwitch(s))) {
+  console.error('[Teamux Security] Remote debugging is not available in released builds.');
+  app.exit(1);
+  process.exit(1);
 }
 
 // Register default protocol handler for msteams
@@ -39,9 +51,8 @@ let mainWindow = null;
 let settingsWindow = null;
 let browsePopoutWindow = null;
 let pendingPopoutTarget = null;
-let isPrivacyLocked = false;
-let failedPinAttempts = 0;
-let pinLockoutUntil = 0;
+let pendingUrlAfterUnlock = null;
+let isReplacingWindow = false;
 
 const allActiveWindows = new Set();
 const configuredSessions = new Set();
@@ -92,6 +103,9 @@ function resolveSafeTeamsLaunchUrl(argv) {
 
 function getProfilePartition(profileKey) {
   const safeKey = ALLOWED_PROFILES.has(profileKey) ? profileKey : 'default';
+  // Shared PC mode: no "persist:" prefix means Electron keeps the whole session in memory. Nothing is
+  // written to disk, so it is gone when Teamux closes, crashes or loses power.
+  if (store.isSharedPc()) return `teamux_shared_${safeKey}`;
   if (safeKey === 'default') return undefined; // defaultSession preserves existing logins on upgrade
   return `persist:teamux_${safeKey}`;
 }
@@ -100,7 +114,7 @@ function ensureSessionConfigured(targetSession) {
   if (!targetSession || configuredSessions.has(targetSession)) return;
   configuredSessions.add(targetSession);
   setupUserAgent(targetSession);
-  setupMediaHandlers(targetSession, () => mainWindow);
+  setupMediaHandlers(targetSession, () => mainWindow, () => privacyLock.isLocked());
 }
 
 function isAuthorizedTeamsSender(event) {
@@ -222,63 +236,98 @@ function resetMainWindowPosition() {
   store.set('isMaximized', false);
 }
 
-function broadcastPrivacyLockState() {
-  const payload = {
-    locked: isPrivacyLocked,
-    hasPin: store.hasPrivacyPin()
-  };
-  allActiveWindows.forEach((win) => {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('privacy-lock-state', payload);
+const privacyLock = new PrivacyLock({
+  store,
+  getWindows: () => Array.from(allActiveWindows).filter((win) => win && !win.isDestroyed()),
+  onLocked: () => {
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+    closeScreenPicker();
+    broadcastPrivacyLockState();
+  },
+  onUnlocked: () => {
+    // After a locked start Teams was not loaded yet.
+    if (pendingUrlAfterUnlock && mainWindow && !mainWindow.isDestroyed()) {
+      const url = pendingUrlAfterUnlock;
+      pendingUrlAfterUnlock = null;
+      mainWindow.loadURL(url).catch(() => {});
     }
+    broadcastPrivacyLockState();
+  },
+  onForgotPin: async (parentWin) => {
+    const options = {
+      type: 'warning',
+      title: 'Sign out and reset PIN?',
+      message: 'This signs out of Teams on this computer and removes the PIN.',
+      detail: 'Any call in progress ends. You can sign in again with your Microsoft password.',
+      buttons: ['Cancel', 'Sign Out and Reset'],
+      defaultId: 0,
+      cancelId: 0
+    };
+    const { response } = await (parentWin ? dialog.showMessageBox(parentWin, options) : dialog.showMessageBox(options));
+    if (response !== 1 || !privacyLock.isLocked()) return false;
+    pendingUrlAfterUnlock = store.get('teamsUrl', 'https://teams.cloud.microsoft/');
+    // Everything is signed out before the lock opens; if that fails, it stays locked.
+    if (!(await signOutEverywhere())) {
+      showSafeMessageBox({ type: 'error', title: 'Teamux', message: 'Could not clear the saved sign-in. Teamux stays locked.' });
+      return false;
+    }
+    pendingUrlAfterUnlock = null;
+    store.setPrivacyPin('');
+    privacyLock.unlock();
+    await recreateMainWindow();
+    return true;
+  }
+});
+
+// Only a hint for the Teams page (stop shortcuts, close picture-in-picture). The lock does not rely on it.
+function broadcastPrivacyLockState() {
+  const payload = { locked: privacyLock.isLocked() };
+  allActiveWindows.forEach((win) => {
+    if (win && !win.isDestroyed()) win.webContents.send('privacy-lock-state', payload);
   });
 }
 
-function setPrivacyLock(locked) {
-  isPrivacyLocked = Boolean(locked);
-  if (isPrivacyLocked && settingsWindow && !settingsWindow.isDestroyed()) {
-    settingsWindow.close();
+function persistedSessions() {
+  const list = [session.defaultSession];
+  for (const key of ALLOWED_PROFILES) {
+    if (key === 'default') continue;
+    // Do not create a profile on disk just to empty it.
+    if (fs.existsSync(path.join(app.getPath('userData'), 'Partitions', `teamux_${key}`))) {
+      list.push(session.fromPartition(`persist:teamux_${key}`));
+    }
   }
-  broadcastPrivacyLockState();
+  return list;
 }
 
-function triggerPrivacyLock() {
-  if (!isPrivacyLocked) {
-    setPrivacyLock(true);
-    return;
-  }
-  // Never unlock via Ctrl+L shortcut if a 4-digit PIN is configured
-  if (!store.hasPrivacyPin()) {
-    setPrivacyLock(false);
+async function wipeSessions(list) {
+  try {
+    await Promise.all(list.map(async (ses) => {
+      await ses.clearStorageData();
+      await ses.clearCache();
+      await ses.clearAuthCache();
+      await ses.cookies.flushStore();
+    }));
+    return true;
+  } catch (err) {
+    console.error('[Teamux] Failed to clear a saved session:', err && err.message);
+    return false;
   }
 }
 
-function parseSemver(raw) {
-  const clean = String(raw || '').trim().replace(/^v/i, '');
-  const [corePart, prePart] = clean.split('-', 2);
-  const nums = corePart.split('.').map((n) => {
-    const parsed = parseInt(n, 10);
-    return Number.isNaN(parsed) ? 0 : parsed;
-  });
-  return {
-    major: nums[0] || 0,
-    minor: nums[1] || 0,
-    patch: nums[2] || 0,
-    pre: prePart || ''
-  };
-}
-
-function compareVersions(a, b) {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  for (const key of ['major', 'minor', 'patch']) {
-    if (pa[key] > pb[key]) return 1;
-    if (pa[key] < pb[key]) return -1;
+async function signOutEverywhere() {
+  const list = persistedSessions();
+  // Stop every Teams page first, so none of them can write its tokens back after the wipe.
+  for (const win of Array.from(allActiveWindows)) {
+    if (win && !win.isDestroyed() && win !== mainWindow) win.destroy();
   }
-  if (!pa.pre && pb.pre) return 1;
-  if (pa.pre && !pb.pre) return -1;
-  if (pa.pre === pb.pre) return 0;
-  return pa.pre > pb.pre ? 1 : -1;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    isUnloadAllowed = true;
+    await mainWindow.loadURL('about:blank').catch(() => {});
+    isUnloadAllowed = false;
+    const current = mainWindow.webContents.session;
+    if (!list.includes(current)) list.push(current);
+  }
+  return wipeSessions(list);
 }
 
 function showSafeMessageBox(options) {
@@ -286,80 +335,37 @@ function showSafeMessageBox(options) {
   return parentWin ? dialog.showMessageBox(parentWin, options) : dialog.showMessageBox(options);
 }
 
-function checkForUpdates(silent = false) {
-  const currentVersion = app.getVersion();
-  const options = {
-    hostname: 'api.github.com',
-    path: '/repos/quietbytehq/Teamux/releases/latest',
-    headers: { 'User-Agent': `Teamux/${currentVersion}` },
-    timeout: 7000
-  };
+const updateMethod = getUpdateMethod(process, { isPackaged: app.isPackaged });
+const areUpdatesOffered = updateMethod !== 'store' && store.get('disableUpdates', false) !== true;
+const isInCall = () => Array.from(activeCallFramesByWc.values()).some((frames) => frames.size > 0);
 
-  const req = https.get(options, (res) => {
-    let body = '';
-    res.on('data', (chunk) => { body += chunk; });
-    res.on('end', () => {
-      try {
-        const data = JSON.parse(body);
-        const latestTag = data && data.tag_name;
-        if (!latestTag) {
-          if (!silent) {
-            showSafeMessageBox({
-              type: 'info',
-              title: 'Teamux Updates',
-              message: `You are running Teamux v${currentVersion}. Could not read latest release tag.`
-            });
-          }
-          return;
-        }
-        const cmp = compareVersions(latestTag, currentVersion);
-        if (cmp > 0) {
-          showSafeMessageBox({
-            type: 'info',
-            title: 'Teamux Update Available',
-            message: `A new version of Teamux (${latestTag}) is available!`,
-            detail: `You are currently running v${currentVersion}. Open the GitHub Releases page to download the latest Windows, Linux, or Snap build.`,
-            buttons: ['Download Update', 'Later'],
-            defaultId: 0,
-            cancelId: 1
-          }).then(({ response }) => {
-            if (response === 0) {
-              const targetUrl = typeof data.html_url === 'string' && data.html_url.startsWith('https://github.com/quietbytehq/')
-                ? data.html_url
-                : 'https://github.com/quietbytehq/Teamux/releases/latest';
-              openSafeExternalUrl(targetUrl);
-            }
-          }).catch(() => {});
-        } else if (!silent) {
-          showSafeMessageBox({
-            type: 'info',
-            title: 'Teamux Up to Date',
-            message: `You are on the latest version (v${currentVersion}).`
-          });
-        }
-      } catch (_) {
-        if (!silent) {
-          showSafeMessageBox({
-            type: 'warning',
-            title: 'Update Check Failed',
-            message: 'Unable to check for updates right now. Please check your internet connection.'
-          });
-        }
-      }
+const updater = createUpdater({
+  method: updateMethod,
+  isAutomaticAllowed: () => areUpdatesOffered && app.isPackaged && store.get('autoUpdateCheck', true) !== false,
+  isBusy: () => privacyLock.isLocked() || isInCall(),
+  ask: async (options) => (await showSafeMessageBox(options)).response,
+  openUrl: openSafeExternalUrl,
+  beforeInstall: () => { app.isQuitting = true; }
+});
+
+function checkForUpdates() {
+  if (!areUpdatesOffered) {
+    showSafeMessageBox({
+      type: 'info',
+      title: 'Teamux Updates',
+      message: `You are running Teamux v${app.getVersion()}.`,
+      detail: updateMethod === 'store'
+        ? 'Updates for this version are installed automatically by the app store it came from.'
+        : 'Updates on this computer are managed by your IT department.'
     });
-  });
-
-  req.on('error', () => {
-    if (!silent) {
-      showSafeMessageBox({
-        type: 'warning',
-        title: 'Update Check Failed',
-        message: 'Unable to reach GitHub Releases. Please verify your internet connection.'
-      });
-    }
-  });
-  req.on('timeout', () => { req.destroy(); });
+    return;
+  }
+  if (!privacyLock.isLocked()) updater.check(false);
 }
+const menuUpdateCheck = areUpdatesOffered ? checkForUpdates : null;
+
+let lastUserInput = 0;
+let isUnloadAllowed = false; // true while signing out, when Teams must not stop the page from leaving
 
 function attachNavigationSecurity(win) {
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -373,10 +379,19 @@ function attachNavigationSecurity(win) {
     return { action: 'allow' };
   });
 
+  // A page may hand a link to the system browser only right after the user clicked or typed.
+  // Shared by all windows: Teams opens an empty window from a click and then redirects it.
+  win.webContents.on('input-event', (_event, input) => {
+    if (['mouseDown', 'keyDown', 'rawKeyDown', 'touchStart'].includes(input.type)) lastUserInput = Date.now();
+  });
   win.webContents.on('will-navigate', (event, url) => {
     if (url !== 'about:blank' && !isTrustedOrigin(url)) {
       event.preventDefault();
-      openSafeExternalUrl(url);
+      if (Date.now() - lastUserInput < 10000) {
+        openSafeExternalUrl(url);
+      } else {
+        console.warn('[Teamux Security] Ignored a page that tried to open the browser by itself.');
+      }
     }
   });
 
@@ -396,24 +411,49 @@ function attachNavigationSecurity(win) {
     console.warn('[Teamux Security] Blocked unauthorized webview attachment.');
   });
 
-  // Prevent bypassing Privacy Lock via reload or DevTools shortcuts
-  win.webContents.on('before-input-event', (event, input) => {
-    if (!isPrivacyLocked) return;
-    const mod = input.control || input.meta;
-    const key = String(input.key || '').toLowerCase();
-    const isReloadKey = key === 'f5' || (mod && key === 'r');
-    const isDevToolsKey = key === 'f12' || (mod && input.shift && (key === 'i' || key === 'j' || key === 'c'));
-    if (isReloadKey || isDevToolsKey) {
+  // Teams asks "are you sure?" when a page with an open meeting is closed or reloaded. Electron shows
+  // nothing by itself: without this the window just stays open and is later reported as frozen.
+  win.webContents.on('will-prevent-unload', (event) => {
+    if (isUnloadAllowed) {
+      event.preventDefault(); // here this means: leave anyway
+      return;
+    }
+    if (win === mainWindow && !app.isQuitting && store.get('closeToTray', false)) {
+      win.hide(); // closing only hides Teamux, so the meeting continues
+      return;
+    }
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question',
+      title: 'Leave Teams?',
+      message: 'A meeting or call may still be open.',
+      detail: 'If you leave, it ends on this computer.',
+      buttons: ['Stay', 'Leave'],
+      defaultId: 0,
+      cancelId: 0
+    });
+    if (choice === 1) {
       event.preventDefault();
+    } else {
+      cancelQuit();
     }
   });
+
+  // While locked, no key press reaches the covered page.
+  win.webContents.on('before-input-event', (event) => {
+    if (privacyLock.isLocked()) event.preventDefault();
+  });
+
+  // Developer Tools are for source checkouts only.
+  if (app.isPackaged) {
+    win.webContents.on('devtools-opened', () => win.webContents.closeDevTools());
+  }
 }
 
 const LOAD_ERROR_PAGE_PATH = path.join(__dirname, '../ui/error/load-error.html');
 
 function attachLoadErrorRecovery(win, fallbackUrl = 'https://teams.cloud.microsoft/') {
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-    if (!isMainFrame || errorCode === -3 || isPrivacyLocked) return;
+    if (!isMainFrame || errorCode === -3 || privacyLock.isLocked()) return;
     if (typeof validatedURL === 'string' && validatedURL.startsWith('file://')) return;
     console.error(`[Teamux] Main frame failed to load (${errorCode}: ${errorDescription}): ${validatedURL}`);
     if (win.isDestroyed()) return;
@@ -442,10 +482,18 @@ function registerChildWindow(childWindow, iconPath) {
   childWindow.webContents.on('did-create-window', (nestedChild) => {
     registerChildWindow(nestedChild, iconPath);
   });
+  privacyLock.watch(childWindow);
 
   childWindow.on('closed', () => {
     allActiveWindows.delete(childWindow);
   });
+}
+
+function doesPageAnswer(contents, timeoutMs = 4000) {
+  return Promise.race([
+    contents.executeJavaScript('true').catch(() => false),
+    new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs))
+  ]);
 }
 
 async function createMainWindow(initialDeepLinkUrl = null) {
@@ -479,6 +527,7 @@ async function createMainWindow(initialDeepLinkUrl = null) {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      devTools: !app.isPackaged,
       spellcheck: !lowHardwareMode,
       backgroundThrottling: true // Dynamically disabled while in an active call
     }
@@ -532,7 +581,9 @@ async function createMainWindow(initialDeepLinkUrl = null) {
     }
   });
 
-  mainWindow.on('unresponsive', () => {
+  mainWindow.on('unresponsive', async () => {
+    // Electron also reports this five seconds after a close that the page or the user cancelled.
+    if (!mainWindow || mainWindow.isDestroyed() || await doesPageAnswer(mainWindow.webContents)) return;
     console.warn('[Teamux] Window became unresponsive.');
     showSafeMessageBox({
       type: 'warning',
@@ -542,7 +593,7 @@ async function createMainWindow(initialDeepLinkUrl = null) {
       defaultId: 1,
       cancelId: 0
     }).then(({ response }) => {
-      if (response === 1 && mainWindow && !mainWindow.isDestroyed() && !isPrivacyLocked) {
+      if (response === 1 && mainWindow && !mainWindow.isDestroyed() && !privacyLock.isLocked()) {
         mainWindow.reload();
       } else if (response === 2) {
         app.isQuitting = true;
@@ -573,18 +624,27 @@ async function createMainWindow(initialDeepLinkUrl = null) {
   const teamsUrl = initialDeepLinkUrl || store.get('teamsUrl', 'https://teams.cloud.microsoft/');
   const safeTeamsUrl = isTeamsAppOrigin(teamsUrl) ? teamsUrl : 'https://teams.cloud.microsoft/';
   attachLoadErrorRecovery(mainWindow, safeTeamsUrl);
-  console.log(`[Teamux] Loading Microsoft Teams (${activeProfile}) from: ${safeTeamsUrl}`);
-  mainWindow.loadURL(safeTeamsUrl);
+  if (privacyLock.isLocked()) {
+    console.log('[Teamux] Started locked: Teams loads after the PIN is entered.');
+    pendingUrlAfterUnlock = safeTeamsUrl;
+    privacyLock.watch(mainWindow);
+  } else {
+    console.log(`[Teamux] Loading Microsoft Teams (${activeProfile}) from: ${safeTeamsUrl}`);
+    mainWindow.loadURL(safeTeamsUrl);
+  }
 
   return mainWindow;
 }
 
 async function switchAccountProfile(profileKey) {
-  if (isPrivacyLocked) return;
+  if (privacyLock.isLocked()) return;
   const safeKey = ALLOWED_PROFILES.has(profileKey) ? profileKey : 'default';
   if (store.get('activeProfile', 'default') === safeKey) return;
   store.set('activeProfile', safeKey);
+  await recreateMainWindow();
+}
 
+async function recreateMainWindow() {
   // Close stale profile windows (pop-outs and settings) cleanly before switching
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.destroy();
@@ -600,10 +660,16 @@ async function switchAccountProfile(profileKey) {
   const oldWin = mainWindow;
   const wasAlwaysOnTop = Boolean(oldWin && !oldWin.isDestroyed() && oldWin.isAlwaysOnTop());
   mainWindow = null;
-  if (oldWin && !oldWin.isDestroyed()) {
-    oldWin.destroy();
+  // Replacing the only window must not look like the user closing Teamux (window-all-closed quits).
+  isReplacingWindow = true;
+  try {
+    if (oldWin && !oldWin.isDestroyed()) {
+      oldWin.destroy();
+    }
+    await createMainWindow();
+  } finally {
+    isReplacingWindow = false;
   }
-  await createMainWindow();
   if (wasAlwaysOnTop && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setAlwaysOnTop(true);
   }
@@ -611,7 +677,7 @@ async function switchAccountProfile(profileKey) {
 }
 
 function openSettingsDialog() {
-  if (isPrivacyLocked) return;
+  if (privacyLock.isLocked()) return;
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.show();
     settingsWindow.focus();
@@ -659,9 +725,9 @@ function rebuildAppMenus() {
     switchProfile: switchAccountProfile,
     activeProfile: store.get('activeProfile', 'default'),
     alwaysOnTop,
-    isLocked: () => isPrivacyLocked,
-    togglePrivacyLock: triggerPrivacyLock,
-    checkForUpdates: () => checkForUpdates(false)
+    isLocked: () => privacyLock.isLocked(),
+    togglePrivacyLock: () => privacyLock.toggle(),
+    checkForUpdates: menuUpdateCheck
   });
 }
 
@@ -675,7 +741,7 @@ app.on('second-instance', (_event, argv) => {
     }
     return;
   }
-  if (deepLink && !isPrivacyLocked) {
+  if (deepLink && !privacyLock.isLocked()) {
     mainWindow.loadURL(deepLink);
   }
   bringAllTeamuxWindowsToFront();
@@ -684,7 +750,7 @@ app.on('second-instance', (_event, argv) => {
 app.on('open-url', (event, rawUrl) => {
   event.preventDefault();
   const deepLink = resolveSafeTeamsLaunchUrl([rawUrl]);
-  if (deepLink && mainWindow && !mainWindow.isDestroyed() && !isPrivacyLocked) {
+  if (deepLink && mainWindow && !mainWindow.isDestroyed() && !privacyLock.isLocked()) {
     mainWindow.loadURL(deepLink);
   }
   bringAllTeamuxWindowsToFront();
@@ -692,14 +758,36 @@ app.on('open-url', (event, rawUrl) => {
 
 app.whenReady().then(async () => {
   try {
+    if (store.isSharedPc()) {
+      // Remove anything saved before this mode was switched on, and the previous person's PIN.
+      if (store.hasPrivacyPin()) store.setPrivacyPin('');
+      await wipeSessions(persistedSessions());
+    } else if (app.isPackaged && store.get('cookiesReencrypted', false) !== true) {
+      // Once, before Teams loads: encrypt the sign-in saved by versions before 2.3.
+      for (const ses of persistedSessions()) {
+        const result = await reencryptCookies(ses);
+        console.log(`[Teamux] Saved cookies encrypted: ${result.rewritten}, removed: ${result.dropped}`);
+      }
+      store.set('cookiesReencrypted', true);
+    }
     const initialDeepLink = resolveSafeTeamsLaunchUrl(process.argv);
     await createMainWindow(initialDeepLink);
     createTray(mainWindow, openSettingsDialog, bringAllTeamuxWindowsToFront, {
-      isLocked: () => isPrivacyLocked,
-      togglePrivacyLock: triggerPrivacyLock,
-      checkForUpdates: () => checkForUpdates(false)
+      isLocked: () => privacyLock.isLocked(),
+      togglePrivacyLock: () => privacyLock.toggle(),
+      checkForUpdates: menuUpdateCheck
     });
     rebuildAppMenus();
+    if (areUpdatesOffered) updater.startSchedule();
+    if (store.policy.errors.length > 0) {
+      console.error(`[Teamux Policy] ${store.policy.path}: ${store.policy.errors.join(' ')}`);
+      showSafeMessageBox({
+        type: 'warning',
+        title: 'Teamux IT settings',
+        message: 'The IT settings file has a problem. Please tell your IT department.',
+        detail: `${store.policy.path}\n${store.policy.errors.join('\n')}`
+      }).catch(() => {});
+    }
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -721,6 +809,13 @@ app.whenReady().then(async () => {
 
 let quitTimeout = null;
 
+// The user chose to stay: Teamux is not quitting any more.
+function cancelQuit() {
+  app.isQuitting = false;
+  clearTimeout(quitTimeout);
+  quitTimeout = null;
+}
+
 app.on('before-quit', () => {
   app.isQuitting = true;
   if (!quitTimeout) {
@@ -737,6 +832,7 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  if (isReplacingWindow) return;
   if (process.platform !== 'darwin' && !store.get('closeToTray', false)) {
     app.quit();
   }
@@ -789,7 +885,7 @@ function sanitizePopoutTarget(rawTarget) {
 
 // IPC: Open or reuse a separate browse window (for Calendar/Teams/Chat during an active call)
 ipcMain.on('open-popout-view', (event, rawTarget) => {
-  if (!isAuthorizedTeamsSender(event) || isPrivacyLocked) return;
+  if (!isAuthorizedTeamsSender(event) || privacyLock.isLocked()) return;
   const target = sanitizePopoutTarget(rawTarget);
   pendingPopoutTarget = target;
 
@@ -835,6 +931,7 @@ ipcMain.on('open-popout-view', (event, rawTarget) => {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      devTools: !app.isPackaged,
       spellcheck: !store.get('lowHardwareMode', false),
       backgroundThrottling: false
     }
@@ -845,6 +942,7 @@ ipcMain.on('open-popout-view', (event, rawTarget) => {
   allActiveWindows.add(browsePopoutWindow);
   attachNavigationSecurity(browsePopoutWindow);
   attachLoadErrorRecovery(browsePopoutWindow, safeTeamsUrl);
+  privacyLock.watch(browsePopoutWindow);
 
   browsePopoutWindow.webContents.on('did-create-window', (childWindow) => {
     registerChildWindow(childWindow, iconPath);
@@ -881,13 +979,13 @@ ipcMain.on('popout-target-applied', (event) => {
 
 // IPC: Bring all windows to front
 ipcMain.on('bring-all-to-front', (event) => {
-  if (!isAuthorizedTeamsSender(event) || isPrivacyLocked) return;
+  if (!isAuthorizedTeamsSender(event) || privacyLock.isLocked()) return;
   bringAllTeamuxWindowsToFront();
 });
 
 // IPC: Forward studio open request from child/calling frames to top frame safely
 ipcMain.on('show-studio-request', (event) => {
-  if (!isAuthorizedTeamsSender(event) || isPrivacyLocked) return;
+  if (!isAuthorizedTeamsSender(event) || privacyLock.isLocked()) return;
   const wc = event.sender;
   if (wc && !wc.isDestroyed()) {
     wc.send('show-studio');
@@ -925,35 +1023,6 @@ ipcMain.on('call-state-changed', (event, isActive) => {
   wc.send('call-state-sync', hasActiveCall);
 });
 
-// IPC: Privacy Lock PIN verification in main process (never sends PIN to renderer)
-ipcMain.handle('verify-privacy-pin', (event, rawPin) => {
-  if (!isAuthorizedTeamsSender(event)) return { ok: false, retryAfterMs: 0 };
-
-  if (!isPrivacyLocked) return { ok: true };
-
-  if (!store.hasPrivacyPin()) {
-    setPrivacyLock(false);
-    return { ok: true };
-  }
-
-  const now = Date.now();
-  if (now < pinLockoutUntil) {
-    return { ok: false, retryAfterMs: pinLockoutUntil - now };
-  }
-
-  if (store.verifyPrivacyPin(rawPin)) {
-    failedPinAttempts = 0;
-    pinLockoutUntil = 0;
-    setPrivacyLock(false);
-    return { ok: true };
-  }
-
-  failedPinAttempts++;
-  const delayMs = failedPinAttempts >= 5 ? Math.min(30000, 1000 * Math.pow(2, failedPinAttempts - 5)) : 250;
-  pinLockoutUntil = now + delayMs;
-  return { ok: false, retryAfterMs: delayMs };
-});
-
 // IPC: Persist Studio, Theme & Network settings in SettingsStore cleanly
 ipcMain.handle('save-studio-settings', (event, partialStudio) => {
   if (!isAuthorizedTeamsSender(event)) return null;
@@ -966,9 +1035,14 @@ ipcMain.handle('save-studio-settings', (event, partialStudio) => {
   return updated;
 });
 
+// IPC: the Lock button in the Teams window. It can only lock, never unlock.
+ipcMain.on('privacy-lock-now', (event) => {
+  if (isAuthorizedTeamsSender(event)) privacyLock.lock();
+});
+
 // IPC: Reset window position
 ipcMain.on('reset-window-position', (event) => {
-  if (!isAuthorizedTeamsSender(event) || isPrivacyLocked) return;
+  if (!isAuthorizedTeamsSender(event) || privacyLock.isLocked()) return;
   resetMainWindowPosition();
 });
 
@@ -979,8 +1053,7 @@ ipcMain.handle('get-runtime-config', (event) => {
     lowHardwareMode: !!store.get('lowHardwareMode', false),
     adaptiveNetworkGuardian: store.get('adaptiveNetworkGuardian', true) !== false,
     bandwidthMode: store.get('bandwidthMode', 'auto'),
-    hasPrivacyPin: store.hasPrivacyPin(),
-    isPrivacyLocked,
+    isPrivacyLocked: privacyLock.isLocked(),
     loudRingAlert: !!store.get('loudRingAlert', false),
     activeProfile: store.get('activeProfile', 'default'),
     studio: store.getStudio()
@@ -990,22 +1063,48 @@ ipcMain.handle('get-runtime-config', (event) => {
 // IPC: Check for updates from Settings
 ipcMain.handle('check-for-updates', (event) => {
   if (!isAuthorizedSettingsSender(event)) return false;
-  checkForUpdates(false);
+  checkForUpdates();
   return true;
 });
+
+// How well the saved sign-in is protected on this computer, shown in Settings.
+function getSignInProtection() {
+  if (store.isSharedPc()) return 'memory';
+  if (!app.isPackaged) return 'development'; // the cookie encryption fuse is set only in released builds
+  try {
+    if (process.platform === 'linux') {
+      return ['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend()) ? 'weak' : 'keystore';
+    }
+    return safeStorage.isEncryptionAvailable() ? 'keystore' : 'weak';
+  } catch (_) {
+    return 'weak';
+  }
+}
 
 // IPC: Settings management (validated, strips PIN hash, only accessible from settingsWindow)
 ipcMain.handle('get-settings', (event) => {
   if (!isAuthorizedSettingsSender(event)) return null;
   const safe = store.getSafeAll();
   safe.appVersion = app.getVersion();
+  safe.updateMethod = areUpdatesOffered ? updateMethod : (updateMethod === 'store' ? 'store' : 'managed');
+  safe.signInProtection = getSignInProtection();
   return safe;
 });
 
 ipcMain.handle('save-settings', async (event, newSettings) => {
-  if (!isAuthorizedSettingsSender(event)) return false;
-  if (!newSettings || typeof newSettings !== 'object') return false;
+  if (!isAuthorizedSettingsSender(event)) return { ok: false };
+  if (!newSettings || typeof newSettings !== 'object') return { ok: false };
 
+  // Changing or removing a PIN needs the current one, with the same waiting time as the lock screen.
+  const wantsClearPin = newSettings.clearPrivacyPin === true;
+  const newPin = typeof newSettings.privacyPin === 'string' ? newSettings.privacyPin.trim() : '';
+  if (!wantsClearPin && newPin && !NEW_PIN_REGEX.test(newPin)) return { ok: false, error: 'pin-format' };
+  if ((wantsClearPin || newPin) && store.hasPrivacyPin()) {
+    const check = privacyLock.checkCurrentPin(newSettings.currentPin);
+    if (!check.ok) return { ok: false, error: 'pin-wrong', retryAfterMs: check.retryAfterMs };
+  }
+
+  const wasShared = store.isSharedPc();
   const oldUrl = store.get('teamsUrl');
   const oldProfile = store.get('activeProfile', 'default');
 
@@ -1021,25 +1120,31 @@ ipcMain.handle('save-settings', async (event, newSettings) => {
     hardwareAcceleration: Boolean(newSettings.hardwareAcceleration),
     lowHardwareMode: Boolean(newSettings.lowHardwareMode),
     forceWayland: Boolean(newSettings.forceWayland),
-    loudRingAlert: Boolean(newSettings.loudRingAlert)
+    loudRingAlert: Boolean(newSettings.loudRingAlert),
+    sharedPcMode: Boolean(newSettings.sharedPcMode),
+    autoUpdateCheck: Boolean(newSettings.autoUpdateCheck)
   };
 
   store.setAll(sanitized);
 
-  if (newSettings.clearPrivacyPin === true) {
-    store.setPrivacyPin('');
-  } else if (typeof newSettings.privacyPin === 'string' && /^\d{4}$/.test(newSettings.privacyPin.trim())) {
-    store.setPrivacyPin(newSettings.privacyPin.trim());
-  }
+  if (wantsClearPin) store.setPrivacyPin('');
+  else if (newPin) store.setPrivacyPin(newPin);
 
-  if (sanitized.activeProfile !== oldProfile) {
-    await switchAccountProfile(sanitized.activeProfile);
-    return true;
+  const sharedChanged = store.isSharedPc() !== wasShared;
+  if (sharedChanged && store.isSharedPc() && !(await signOutEverywhere())) {
+    showSafeMessageBox({
+      type: 'warning',
+      title: 'Shared PC mode',
+      message: 'An earlier sign-in could not be removed from this computer. Please restart Teamux.'
+    });
+  }
+  if (sharedChanged || sanitized.activeProfile !== oldProfile) {
+    await recreateMainWindow();
+    return { ok: true };
   }
 
   const runtimeBroadcast = Object.assign({}, sanitized, {
-    hasPrivacyPin: store.hasPrivacyPin(),
-    isPrivacyLocked
+    isPrivacyLocked: privacyLock.isLocked()
   });
 
   allActiveWindows.forEach((win) => {
@@ -1048,10 +1153,11 @@ ipcMain.handle('save-settings', async (event, newSettings) => {
     }
   });
 
-  if (mainWindow && !mainWindow.isDestroyed() && sanitized.teamsUrl !== oldUrl) {
-    mainWindow.loadURL(sanitized.teamsUrl);
+  const newUrl = store.get('teamsUrl');
+  if (mainWindow && !mainWindow.isDestroyed() && newUrl !== oldUrl) {
+    mainWindow.loadURL(newUrl);
   }
-  return true;
+  return { ok: true };
 });
 
 ipcMain.handle('clear-cache', async (event) => {

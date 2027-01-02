@@ -14,9 +14,25 @@ const {
 
 let activePickerWindow = null;
 let activePickerCallback = null;
+let activePickerAudioRequested = false;
+let activePickerSources = [];
 let pickerIpcRegistered = false;
 
-function setupMediaHandlers(targetSession, getMainWindow) {
+// Computer sound is shared only if Teams asked for it and the user ticked the box in the picker.
+function buildStreams(source, wantsAudio) {
+  return wantsAudio ? { video: source, audio: 'loopback' } : { video: source };
+}
+
+function alreadyChosenSource(sources, env = process.env, platform = process.platform) {
+  const isWayland = platform === 'linux' && Boolean(env.WAYLAND_DISPLAY || env.XDG_SESSION_TYPE === 'wayland');
+  return isWayland && sources.length === 1 ? sources[0] : null;
+}
+
+function closeScreenPicker() {
+  if (activePickerWindow && !activePickerWindow.isDestroyed()) activePickerWindow.close();
+}
+
+function setupMediaHandlers(targetSession, getMainWindow, isLocked = () => false) {
   // 1. Scoped permission handler: camera/mic/display/clipboard restricted strictly to Teams origins
   targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const originUrl = (details && details.requestingUrl) || (webContents && webContents.getURL()) || '';
@@ -40,8 +56,14 @@ function setupMediaHandlers(targetSession, getMainWindow) {
   }
 
   // 2. Unified Screen & Window Sharing Picker (works consistently on both X11 and Wayland)
-  targetSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+  targetSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
+      const requester = (request && request.frame && request.frame.url) || (request && request.securityOrigin) || '';
+      if (isLocked() || !isMediaPermissionOrigin(requester)) {
+        console.warn('[Teamux Security] Refused a screen sharing request.');
+        callback();
+        return;
+      }
       const mainWindow = getMainWindow();
       if (activePickerCallback) {
         activePickerCallback();
@@ -62,16 +84,18 @@ function setupMediaHandlers(targetSession, getMainWindow) {
         return;
       }
 
-      // On Wayland portals returning a single pre-selected screen stream without window enumeration,
-      // deliver it directly; otherwise open the picker so users can choose screen vs window.
-      const isWayland = Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland');
-      if (isWayland && sources.length === 1 && sources[0].id.startsWith('screen:')) {
-        callback({ video: sources[0], audio: 'loopback' });
+      // On Wayland the desktop's own dialog already asked what to share and returns that one choice
+      // (a screen or a window). Showing our picker as well would ask the same question twice.
+      const chosen = alreadyChosenSource(sources);
+      if (chosen) {
+        callback(buildStreams(chosen, false));
         return;
       }
 
       activePickerCallback = callback;
-      openPickerModal(sources, mainWindow);
+      activePickerSources = sources;
+      activePickerAudioRequested = Boolean(request.audioRequested);
+      openPickerModal(sources, mainWindow, activePickerAudioRequested);
     } catch (err) {
       console.error('[Teamux Media] Failed to handle display media request:', err);
       callback();
@@ -82,19 +106,16 @@ function setupMediaHandlers(targetSession, getMainWindow) {
   if (!pickerIpcRegistered) {
     pickerIpcRegistered = true;
 
-    ipcMain.on('screen-picker-select', async (event, sourceId) => {
+    ipcMain.on('screen-picker-select', async (event, sourceId, shareAudio) => {
       if (!activePickerWindow || BrowserWindow.fromWebContents(event.sender) !== activePickerWindow) {
         return;
       }
       if (!activePickerCallback || typeof sourceId !== 'string') return;
       try {
-        const sources = await desktopCapturer.getSources({
-          types: ['screen', 'window'],
-          thumbnailSize: { width: 1, height: 1 }
-        });
-        const selected = sources.find((s) => s.id === sourceId);
+        // Use the list the user chose from. Asking again would open the desktop's dialog again on Wayland.
+        const selected = activePickerSources.find((s) => s.id === sourceId);
         if (selected) {
-          activePickerCallback({ video: selected, audio: 'loopback' });
+          activePickerCallback(buildStreams(selected, activePickerAudioRequested && shareAudio === true));
         } else {
           activePickerCallback();
         }
@@ -124,7 +145,7 @@ function setupMediaHandlers(targetSession, getMainWindow) {
   }
 }
 
-function openPickerModal(sources, parentWindow) {
+function openPickerModal(sources, parentWindow, audioRequested) {
   activePickerWindow = new BrowserWindow({
     title: 'Share Screen or Window - Teamux',
     parent: parentWindow && !parentWindow.isDestroyed() ? parentWindow : null,
@@ -155,7 +176,7 @@ function openPickerModal(sources, parentWindow) {
       isScreen: s.id.startsWith('screen:')
     }));
 
-    activePickerWindow.webContents.send('populate-sources', serializedSources);
+    activePickerWindow.webContents.send('populate-sources', serializedSources, { audioRequested });
   });
 
   activePickerWindow.on('closed', () => {
@@ -167,4 +188,4 @@ function openPickerModal(sources, parentWindow) {
   });
 }
 
-module.exports = { setupMediaHandlers, isTrustedOrigin, isMediaPermissionOrigin };
+module.exports = { setupMediaHandlers, closeScreenPicker, buildStreams, alreadyChosenSource, isTrustedOrigin, isMediaPermissionOrigin };
